@@ -323,6 +323,32 @@ else
 fi
 echo
 
+# ── BIGFOOT mic: keep play-through ("Thru") off ──────────────────────────────
+
+echo "Installing bigfoot-thru LaunchAgent..."
+bf_src="$DOTFILES/macos/bigfoot-thru/bigfoot-thru.swift"
+bf_bin="$HOME/.local/bin/bigfoot-thru"
+bf_plist="$HOME/Library/LaunchAgents/com.local.bigfoot-thru.plist"
+bf_label="gui/$(id -u)/com.local.bigfoot-thru"
+mkdir -p "$(dirname "$bf_bin")" "$(dirname "$bf_plist")" "$HOME/Library/Logs"
+if [[ ! -x "$bf_bin" || "$bf_src" -nt "$bf_bin" ]]; then
+  # CommandLineTools avoids the unaccepted Xcode license blocking swiftc.
+  if DEVELOPER_DIR=/Library/Developer/CommandLineTools swiftc -O -o "$bf_bin" "$bf_src"; then
+    green "  compiled $bf_bin"
+  else
+    yellow "  swiftc failed; skipped bigfoot-thru"
+  fi
+else
+  green "  binary up to date: $bf_bin"
+fi
+if [[ -x "$bf_bin" ]]; then
+  sed "s|__HOME__|$HOME|g" "$DOTFILES/macos/bigfoot-thru/com.local.bigfoot-thru.plist" > "$bf_plist"
+  launchctl bootout "$bf_label" 2>/dev/null || true
+  launchctl bootstrap "gui/$(id -u)" "$bf_plist"
+  green "  loaded $bf_label (log: ~/Library/Logs/bigfoot-thru.log)"
+fi
+echo
+
 # ── Hammerspoon permissions ───────────────────────────────────────────────────
 
 _hs_has_accessibility() {

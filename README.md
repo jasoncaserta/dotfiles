@@ -246,3 +246,25 @@ tmux prefix is `Ctrl-A`.
 | `Middle-click status bar` | Kill clicked tab |
 
 Mouse text selection is overridden so that releasing the mouse copies to clipboard without scrolling to the bottom of the pane. Press `Escape` or `q` to exit copy mode and return to the bottom.
+
+## macOS helpers
+
+### bigfoot-thru
+
+The Behringer BIGFOOT mic is shared with a PC through a USB KVM. Each time it reconnects to the Mac, macOS turns its play-through ("Thru" in Audio MIDI Setup) back on, so you hear yourself in the headphones. `macos/bigfoot-thru/bigfoot-thru.swift` is a small LaunchAgent that watches for audio device changes and sets `kAudioDevicePropertyPlayThru` back to 0 on any device named "BIGFOOT".
+
+`install.sh` compiles it to `~/.local/bin/bigfoot-thru`, writes `~/Library/LaunchAgents/com.local.bigfoot-thru.plist`, and (re)loads the agent.
+
+Check it:
+
+```bash
+launchctl print gui/$(id -u)/com.local.bigfoot-thru | head
+tail -f ~/Library/Logs/bigfoot-thru.log   # "thru 1 -> 0 (status 0)" after each reconnect
+```
+
+Uninstall:
+
+```bash
+launchctl bootout gui/$(id -u)/com.local.bigfoot-thru
+rm ~/Library/LaunchAgents/com.local.bigfoot-thru.plist ~/.local/bin/bigfoot-thru
+```
