@@ -404,6 +404,9 @@ if command -v eza >/dev/null 2>&1; then
   fi
 fi
 
+# Jump to the Obsidian vault stored in iCloud Drive.
+alias obsidian='cd "$HOME/Library/Mobile Documents/iCloud~md~obsidian/Documents/Vault"'
+
 # Autosuggestions from history (requires: brew install zsh-autosuggestions)
 [[ -f /opt/homebrew/share/zsh-autosuggestions/zsh-autosuggestions.zsh ]] && \
   source /opt/homebrew/share/zsh-autosuggestions/zsh-autosuggestions.zsh
