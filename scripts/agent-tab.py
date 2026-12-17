@@ -170,6 +170,8 @@ def spin():
                         continue
                     pane, agent, state, probed, since = row.split()
                     try:
+                        if agent == "Shell":
+                            continue  # zsh sets and clears a shell command's state.
                         footer = screen_footer(pane)
                         # A new turn starts before its busy hint is drawn, while the
                         # last turn's "Interrupted" notice is still on screen.
@@ -206,7 +208,7 @@ def find_pane(agent, data):
     if isinstance(cwd, str) and cwd:
         panes = [row.split(" ", 1)[0] for row in
                  tmux("list-panes", "-a", "-F", "#{pane_id} #{pane_current_path}",
-                      "-f", cli if os.environ.get("CLAUDE_CODE_SESSION_KIND") == "bg"
+                      "-f", cli if os.environ.get("CLAUDE_JOB_DIR")
                       else "#{&&:" + cli + ",#{==:#{@agent_session},}}").splitlines()
                  if row.split(" ", 1)[1:] == [os.path.realpath(cwd)] or row.split(" ", 1)[1:] == [cwd]]
         if len(panes) == 1:

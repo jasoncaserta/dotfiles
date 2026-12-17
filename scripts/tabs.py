@@ -31,6 +31,8 @@ KEEP = 5
 CLOSED = STATE_DIR / "closed.json"
 CLOSED_KEEP = 20
 DELAY = 1.5
+SCREEN_LINES = 2000
+SHELLS = ("zsh", "-zsh", "bash", "sh")
 SESSION_ID = re.compile(r"[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}", re.ASCII)
 RESUME = {"claude": "--resume", "codex": "resume", "agy": "--conversation"}
 SEP = "\x1f"
@@ -47,21 +49,49 @@ def server_file():
 
 def snapshot():
     fields = ["#{window_index}", "#{window_active}", "#{window_name}", "#{pane_active}",
-              "#{pane_current_path}", "#{@agent_cli}", "#{@agent_session}"]
+              "#{pane_current_path}", "#{@agent_cli}", "#{@agent_session}", "#{pane_id}",
+              "#{pane_current_command}", "#{history_size}", "#{@prompt_row}"]
     rows = tmux("list-panes", "-s", "-t", "=" + SESSION, "-F", SEP.join(fields)).splitlines()
     windows = {}
+    panes = {}
     for row in rows:
-        index, active, name, pane_active, cwd, cli, session = row.split(SEP)
+        index, active, name, pane_active, cwd, cli, session, pane, command, history, prompt = row.split(SEP)
         tab = windows.setdefault(index, {"name": name, "active": active == "1"})
         # One tab per window: an agent pane wins, otherwise the active pane.
         if "cli" in tab or (pane_active != "1" and not cli):
             continue
         tab["cwd"] = cwd
+        panes[index] = (pane, command, history, prompt)
         if cli in RESUME:
             tab["cli"] = cli
             if SESSION_ID.fullmatch(session):
                 tab["session"] = session
+    for index, tab in windows.items():
+        if "cli" not in tab and index in panes:
+            screen = capture(*panes[index])
+            if screen:
+                tab["screen"] = screen
     return [windows[k] for k in sorted(windows, key=int)]
+
+
+def capture(pane, command, history, prompt):
+    # A shell tab's output, to print again when it's restored. At a prompt,
+    # stop where the prompt starts (zsh records that row before drawing it),
+    # so the restored tab shows one prompt, not two.
+    end = []
+    if command in SHELLS and prompt.isdigit() and history.isdigit():
+        row = int(prompt) - int(history) - 1
+        if row < -int(history):
+            return ""  # Nothing printed above the prompt.
+        end = ["-E", str(row)]
+    try:
+        text = tmux("capture-pane", "-p", "-e", "-J", "-S", str(-SCREEN_LINES), *end, "-t", pane)
+    except subprocess.CalledProcessError:
+        return ""
+    lines = text.rstrip().splitlines()
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    return "\n".join(lines[-SCREEN_LINES:])
 
 
 def save():
@@ -249,8 +279,16 @@ def resume_command(tab):
 
 def open_tab(tab):
     cwd = tab.get("cwd") if os.path.isdir(tab.get("cwd") or "") else str(Path.home())
+    env = []
+    if tab.get("screen") and tab.get("cli") not in RESUME:
+        # The new shell prints this before its first prompt, then deletes it.
+        screens = STATE_DIR / "screens"
+        screens.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", dir=screens, suffix=".ansi", delete=False) as f:
+            f.write(tab["screen"] + "\033[0m\n")
+        env = ["-e", "DOTFILES_SCREEN=" + f.name]
     wid, pane = tmux("new-window", "-d", "-P", "-F", "#{window_id} #{pane_id}", "-t", "=" + SESSION + ":",
-                     "-n", tab.get("name") or "zsh", "-c", cwd).split()
+                     *env, "-n", tab.get("name") or "zsh", "-c", cwd).split()
     if tab.get("cli") in RESUME:
         if tab.get("session"):
             # Saved right away, before the CLI starts, so closing it can be undone.
@@ -292,8 +330,9 @@ def restore(path=None, fresh=False):
     # session's last shell may hold your work, so never touch it.
     bootstrap = None
     if fresh and len(rows) == 1:
-        wid, sess, cmd, _ = rows[0].split(SEP)
-        if not sess and cmd in ("zsh", "bash", "sh", "-zsh"):
+        # Whatever it runs right now: its prompt hooks call tmux and python.
+        wid, sess, _, _ = rows[0].split(SEP)
+        if not sess:
             bootstrap = wid
     active = None
     created = 0

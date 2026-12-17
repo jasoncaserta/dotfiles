@@ -43,8 +43,8 @@ if [[ -n "$TARGET" ]] && command -v tmux >/dev/null 2>&1; then
     [[ -n "$_win_name" ]] && TITLE="$_win_name"
 fi
 
-# Agent hooks maintain their own state. TUI output is not user input.
-if [[ -z "${AGENT_TAB_ALERT:-}" && -n "$TARGET" ]] && command -v tmux >/dev/null 2>&1; then
+# Agent hooks and shell commands (DOTFILES_TAB_STATE) set their own tab state.
+if [[ -z "${AGENT_TAB_ALERT:-}${DOTFILES_TAB_STATE:-}" && -n "$TARGET" ]] && command -v tmux >/dev/null 2>&1; then
     tmux set-option -wq -t "$TARGET" @needs_attention 1 2>/dev/null
 fi
 

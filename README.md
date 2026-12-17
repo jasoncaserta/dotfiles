@@ -34,16 +34,16 @@ Launch `claude`, `codex`, or `agy` in its own tmux tab. On this Mac `gemini` als
 
 | Tab | Meaning |
 |-----|---------|
-| Rotating blue arc | Working |
+| Rotating blue arc | Working, or a shell command running over a second |
 | Amber ? | A question needs an answer, including a queued Codex question |
 | Amber ! | A permission request needs a decision |
-| Green ✓ | Finished and unread |
+| Green ✓ | Finished and unread, including a shell command over 3 seconds |
 | Red × | Turn failed |
 | Logo and title only | Idle |
 
 Hammerspoon alerts you when an agent finishes, needs input, or fails while another tab or app has focus. Click an alert to return to its tab. A focused chat only updates its status. Viewing a result clears its unread marker. A question or approval stays marked until work resumes. Toggle quiet mode for agent alerts with `Ctrl+A`, then `Shift+M`. Ordinary shell notifications are separate.
 
-The orange asterisk identifies Claude, the blue cloud identifies Codex, and the purple star identifies Antigravity. The installer copies `ghostty/AgentTabs.ttf` to the user Fonts folder. Ghostty maps only U+F5000 (the [Codex outline](https://lobehub.com/icons/codex), [MIT license](ghostty/AgentTabs-LICENSE.txt)), U+F5001–U+F5010 (the rotating arc), U+F5011 (the Claude asterisk) and U+F5012 (the Antigravity star) to that font. The asterisk and star are drawn slightly larger than the Nerd Font versions. To install just the font, run `./install.sh --tab-font` and reload Ghostty with `Cmd+Shift+,`.
+The orange asterisk identifies Claude, the blue cloud identifies Codex, and the purple star identifies Antigravity. Other tabs show a grey terminal icon from the Nerd Font. The installer copies `ghostty/AgentTabs.ttf` to the user Fonts folder. Ghostty maps only U+F5000 (the [Codex outline](https://lobehub.com/icons/codex), [MIT license](ghostty/AgentTabs-LICENSE.txt)), U+F5001–U+F5010 (the rotating arc), U+F5011 (the Claude asterisk) and U+F5012 (the Antigravity star) to that font. The asterisk and star are drawn slightly larger than the Nerd Font versions. To install just the font, run `./install.sh --tab-font` and reload Ghostty with `Cmd+Shift+,`.
 
 The shared handler in `scripts/agent-tab.py` uses Python 3 and the CLI hooks. It stores state per tmux window. For independent status, use one agent per window. During a turn, a local fallback checks the visible footer of Codex and Antigravity for prompts and failures that lack dedicated events. It discards the text immediately. Wording changes can cause missed or incorrect indicators.
 
@@ -67,7 +67,7 @@ The installer manages the following files.
 
 **Conversation restore**
 
-A saved tab is its name, folder, provider and conversation ID. The conversation itself stays in each CLI's local history, so restore recreates the windows and runs `claude --resume ID`, `codex resume ID` or `agy --conversation ID` in each agent tab. Shell tabs reopen in their folder. The previously selected tab is selected again. Two chats in the same folder resume independently. A running turn or shell process cannot continue across a reboot, and split panes reopen as a single pane.
+A saved tab is its name, folder, provider and conversation ID. The conversation itself stays in each CLI's local history, so restore recreates the windows and runs `claude --resume ID`, `codex resume ID` or `agy --conversation ID` in each agent tab. Shell tabs reopen in their folder and print their last 2,000 lines of output again: text only, so a server or `tail -f` isn't running. That output is saved to disk with the tab and can include anything a command printed. The previously selected tab is selected again. Two chats in the same folder resume independently. A running turn or shell process cannot continue across a reboot, and split panes reopen as a single pane.
 
 The hooks record each CLI's conversation ID in a pane option. Codex and Antigravity fire no hook until the first prompt, so the zsh wrapper also records the ID from a resume command. A tab without an ID opens a fresh chat with a notice. If a saved ID no longer exists, the CLI reports the failure. Restore never guesses the most recent conversation in a folder.
 

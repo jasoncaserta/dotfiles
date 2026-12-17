@@ -21,7 +21,7 @@ export ZDOTDIR="$TMP/zdot"
 # of the test server must find nothing, never your real tabs.
 TMUX_TMPDIR="$(mktemp -d /tmp/tabs-test.XXXX)"
 export TMUX_TMPDIR
-unset TMUX TMUX_PANE DOTFILES_AGENT_PANE
+unset TMUX TMUX_PANE DOTFILES_AGENT_PANE CLAUDE_JOB_DIR
 mkdir -p "$FAKE_BIN" "$ZDOTDIR" "$TMP/shell"
 
 # Fake CLIs: log the call, then stay running like a TUI.
@@ -30,6 +30,9 @@ for cli in claude codex agy; do
     > "$FAKE_BIN/$cli"
   chmod +x "$FAKE_BIN/$cli"
 done
+# No desktop notifications: notify.sh reaches Hammerspoon through `open`.
+printf '#!/bin/sh\nexit 0\n' > "$FAKE_BIN/open"
+chmod +x "$FAKE_BIN/open"
 # Load the real shell config, then put the fakes first on PATH.
 for f in .zshenv .zprofile; do
   printf '[[ -f "$HOME/%s" ]] && source "$HOME/%s"\n' "$f" "$f" > "$ZDOTDIR/$f"
@@ -84,6 +87,10 @@ done
 
 echo "=== save ==="
 start_server
+# Type once zsh has run its first prompt; instant prompt draws ❯ earlier.
+wait_for 10 '[[ -n "$(t display -p -t main "#{@prompt_row}")" ]]'
+sleep 0.5
+t send-keys -t main 'echo screen-marker-$((6*7))' Enter
 for spec in "claude --resume $U1" "codex resume $U2" "agy --conversation $U3"; do
   w=$(t new-window -d -P -F '#{window_id}' -t main: -c "$TMP/shell")
   t send-keys -t "$w" "$spec" Enter
@@ -111,6 +118,13 @@ check "all conversations reopen" '[[ "$(sessions)" == "$ALL " ]]'
 check "each CLI gets its resume command" \
   'grep -q -- "--resume $U1" "$FAKE_AGENT_LOG" && grep -q -- "resume $U2" "$FAKE_AGENT_LOG" && grep -q -- "--conversation $U3" "$FAKE_AGENT_LOG"'
 check "empty startup shell is replaced, shell tab restored" '[[ "$(t list-windows -t main | wc -l | tr -d " ")" == 4 ]]'
+shell_win=$(t list-panes -s -t main -F '#{window_id} #{@agent_session}' | awk 'NF == 1 { print $1 }')
+wait_for 5 't capture-pane -p -t "$shell_win" | grep -q "^screen-marker-42"'
+check "a shell tab's output comes back" 't capture-pane -p -t "$shell_win" | grep -q "^screen-marker-42"'
+check "with the old trailing prompt dropped" \
+  '[[ "$(t capture-pane -p -t "$shell_win" | grep -c "^screen-marker-42")" == 1 &&
+     "$(t capture-pane -p -t "$shell_win" | sed -n "/^screen-marker-42/,\$p" | grep -c "❯")" == 1 ]]'
+check "the saved output file is deleted after printing" '! ls "$XDG_STATE_HOME"/dotfiles/tabs/screens/*.ansi >/dev/null 2>&1'
 check "previously selected tab is selected" '[[ "$(t display -p -t main "#{window_id}")" == "$(window_of "$U2")" ]]'
 
 echo "=== merge restore ==="
@@ -244,7 +258,7 @@ claude_pane=$(t display -p -t "$(window_of "$U1")" '#{pane_id}')
 no_pane_hook Claude running "{\"session_id\": \"$U4\", \"cwd\": \"$TMP/shell\"}"
 check "only a background session may match a tab with another ID" \
   '[[ "$(t display -p -t "$claude_pane" "#{@agent_session}")" == "$U1" ]]'
-no_pane_hook Claude running "{\"session_id\": \"$U4\", \"cwd\": \"$TMP/shell\"}" CLAUDE_CODE_SESSION_KIND=bg
+no_pane_hook Claude running "{\"session_id\": \"$U4\", \"cwd\": \"$TMP/shell\"}" CLAUDE_JOB_DIR=/tmp/job
 check "a background Claude whose ID changed finds its tab by folder" \
   '[[ "$(t display -p -t "$claude_pane" "#{@agent_session} #{@agent_state}")" == "$U4 running" ]]'
 
@@ -282,6 +296,20 @@ assert detect("allow for this task", "Antigravity") == "approval"
 PY
 }
 check "queued questions and permission prompts are distinct from ordinary output" check_footers
+
+echo "=== shell commands ==="
+sh_win=$(t new-window -d -P -F '#{window_id}' -t main: -c "$TMP/shell")
+wait_for 10 '[[ -n "$(t display -p -t "$sh_win" "#{@prompt_row}")" ]]'
+sleep 0.5
+t send-keys -t "$sh_win" 'sleep 3.5' Enter
+sleep 1.8
+check "a command running over a second spins the tab" '[[ "$(t display -p -t "$sh_win" "#{@agent_state}")" == running ]]'
+wait_for 5 '[[ "$(t display -p -t "$sh_win" "#{@agent_state}")" != running ]]'
+check "finishing on another tab leaves ✓, not !" \
+  '[[ "$(t display -p -t "$sh_win" "#{@agent_state}#{@needs_attention}")" == done ]]'
+t send-keys -t "$sh_win" 'true' Enter
+sleep 1.5
+check "a quick command doesn't spin" '[[ -z "$(t display -p -t "$sh_win" "#{@agent_state}")" ]]'
 
 echo
 if (( FAILED )); then echo "FAILED"; exit 1; fi
