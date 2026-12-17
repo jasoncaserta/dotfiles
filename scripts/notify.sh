@@ -1,10 +1,18 @@
 #!/bin/bash
 if [[ "${1:-}" == --agent ]]; then
     if [[ "$2" == Codex && "$3" == stop ]]; then printf '{}'; fi
-    [[ -n "${TMUX_PANE:-}" ]] || exit 0
+    [[ -z "${DOTFILES_NO_TAB:-}" ]] || exit 0  # Run by another agent: not a tab's.
     dir=$(cat "$HOME/.config/dotfiles/path" 2>/dev/null) || exit 0
+    # A CLI hosted outside its pane (Claude's background sessions) has no
+    # TMUX_PANE; agent-tab.py then finds the tab by conversation ID.
+    if [[ -z "${TMUX_PANE:-}" ]]; then
+        command -v tmux >/dev/null && tmux has-session 2>/dev/null || exit 0
+        if [[ "$3" == resume && -z "$(tmux list-windows -a -F x \
+                -f '#{||:#{==:#{@agent_state},approval},#{==:#{@agent_state},question}}' 2>/dev/null)" ]]; then
+            exit 0
+        fi
     # Most tool completions need no state change.
-    if [[ "$3" == resume && ( "$2" != Codex || "${DOTFILES_CODEX_PANE:-}" == "$TMUX_PANE" ) ]]; then
+    elif [[ "$3" == resume && ( "$2" != Codex || "${DOTFILES_CODEX_PANE:-}" == "$TMUX_PANE" ) ]]; then
         case "$(tmux display-message -pt "$TMUX_PANE" '#{@agent_state}' 2>/dev/null)" in
             approval|question) ;;
             *) exit 0 ;;

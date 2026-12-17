@@ -229,6 +229,17 @@ hook Claude stop "{\"session_id\": \"$U4\"}"
 check "a CLI started by the tab's agent doesn't take over the tab" \
   '[[ "$(t display -p -t "$pane" "#{@agent_session} #{@agent_cli} #{@agent_state}")" == "$U3 agy approval" ]]'
 
+no_pane_hook() {  # no_pane_hook AGENT EVENT JSON [ENV...]: as from a CLI hosted outside its pane
+  echo "$3" | env -u TMUX_PANE TMUX="$(t display -p '#{socket_path}'),0,0" "${@:4}" \
+    bash "$REPO/scripts/notify.sh" --agent "$1" "$2"
+}
+no_pane_hook Antigravity running "{\"conversationId\": \"$U3\"}"
+check "a CLI outside its pane finds its tab by conversation ID" \
+  '[[ "$(t display -p -t "$w" "#{@agent_state}")" == running ]]'
+no_pane_hook Antigravity stop "{\"conversationId\": \"$U3\"}" DOTFILES_NO_TAB=1
+check "a CLI run by another agent stays out of the tab" \
+  '[[ "$(t display -p -t "$w" "#{@agent_state}")" == running ]]'
+
 echo
 if (( FAILED )); then echo "FAILED"; exit 1; fi
 echo "All tab tests passed."

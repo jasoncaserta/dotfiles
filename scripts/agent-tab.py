@@ -175,6 +175,28 @@ def spin():
             time.sleep(0.065 if " running" in tabs else 1)
 
 
+def find_pane(agent, data):
+    # The CLI runs outside its pane, so it can't say which tab it is. Match the
+    # conversation ID the tab recorded; a new chat has none yet, so match the
+    # one tab of that CLI without one, started in the same folder.
+    session = data.get("session_id") or data.get("conversationId") or ""
+    cli = "#{==:#{@agent_cli}," + CLI[agent] + "}"
+    if isinstance(session, str) and SESSION_ID.fullmatch(session):
+        panes = tmux("list-panes", "-a", "-F", "#{pane_id}",
+                     "-f", "#{&&:" + cli + ",#{==:#{@agent_session}," + session + "}}").splitlines()
+        if len(panes) == 1:
+            return panes[0]
+    cwd = data.get("cwd")
+    if isinstance(cwd, str) and cwd:
+        panes = [row.split(" ", 1)[0] for row in
+                 tmux("list-panes", "-a", "-F", "#{pane_id} #{pane_current_path}",
+                      "-f", "#{&&:" + cli + ",#{==:#{@agent_session},}}").splitlines()
+                 if row.split(" ", 1)[1:] == [os.path.realpath(cwd)] or row.split(" ", 1)[1:] == [cwd]]
+        if len(panes) == 1:
+            return panes[0]
+    return ""
+
+
 def handle(pane, agent, event, data, probe=None):
     # A subagent's hooks carry the parent's tab. Only its waits matter there:
     # a blocked subagent blocks the whole turn.
@@ -265,9 +287,12 @@ if __name__ == "__main__":
                 and SESSION_ID.fullmatch(sys.argv[3]) and re.fullmatch(r"%\d+", os.environ.get("TMUX_PANE", "")):
             # Called by the zsh wrapper when a conversation is resumed by hand.
             name_resumed(os.environ["TMUX_PANE"], sys.argv[2], sys.argv[3], {})
-        elif re.fullmatch(r"%\d+", os.environ.get("TMUX_PANE", "")):
+        elif len(sys.argv) == 3 and sys.argv[1] in CLI:
             payload = json.load(sys.stdin)
-            if isinstance(payload, dict):
-                handle(os.environ["TMUX_PANE"], sys.argv[1], sys.argv[2], payload)
+            pane = os.environ.get("TMUX_PANE", "")
+            if isinstance(payload, dict) and not re.fullmatch(r"%\d+", pane):
+                pane = find_pane(sys.argv[1], payload)
+            if isinstance(payload, dict) and pane:
+                handle(pane, sys.argv[1], sys.argv[2], payload)
     except (OSError, ValueError, subprocess.CalledProcessError):
         pass  # A closed pane or missing desktop helper must never block the agent.
