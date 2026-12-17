@@ -54,7 +54,8 @@ _tmux_rename_preexec() {
   if [[ -n "${TMUX_PANE:-}" ]] && command -v tmux >/dev/null 2>&1; then
     local full_cmd="$1"
     local current_name cmd new_name
-    local stripped_cmd="$full_cmd"
+    # Restore commands start with a space to stay out of history.
+    local stripped_cmd="${full_cmd#"${full_cmd%%[! ]*}"}"
     local prefix_token=''
     local preserve_restore_name=0
 

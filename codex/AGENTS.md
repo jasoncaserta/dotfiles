@@ -8,15 +8,14 @@
 
 ## Search Hygiene
 
-Use `rtk grep` for all searches — never bare `rg` or `/opt/homebrew/bin/rg`.
+Use `rg` (ripgrep) for searches.
 
 Exclude noise dirs:
 node_modules/, dist/, __pycache__/, .venv/, .git/
 
-Pattern: rtk grep '<pattern>' <path> --glob '!node_modules/**' --glob '!dist/**' --glob '!__pycache__/**' --glob '!.venv/**'
-For ripgrep passthrough flags such as file-only output, put them after `--`.
+Pattern: rg '<pattern>' <path> --glob '!node_modules/**' --glob '!dist/**' --glob '!__pycache__/**' --glob '!.venv/**'
 
-- List files before reading: `rtk grep '<pattern>' <path> -- --files-with-matches`
+- List files before reading: `rg -l '<pattern>' <path>`
 - Read only necessary files/sections
 - Limit matches (e.g. -m 20)
 - Avoid unrelated context
@@ -28,7 +27,7 @@ Stop once sufficient information is found.
 ## Large File Reads
 
 - Avoid full reads unless required
-- Locate lines first: `rtk grep '<pattern>' <path>`
+- Locate lines first: `rg -n '<pattern>' <path>`
 - Read only needed sections
 
 ## Iterative Edits

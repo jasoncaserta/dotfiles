@@ -108,10 +108,6 @@ gpt-6-astra = 4
 enabled = true
 trusted_hash = "sha256:21c5c96fecc17435115603c4f1c5717384a256531b93473d0779c552ad3f47a3"
 
-[hooks.state."/Users/jasoncaserta/.codex/hooks.json:pre_tool_use:0:0"]
-trusted_hash = "sha256:4b401ae117c32738ccadca81a5051ee183c2d04054a039ea87f0353001d87b2f"
-enabled = false
-
 [hooks.state."/Users/jasoncaserta/.codex/hooks.json:stop:0:0"]
 trusted_hash = "sha256:005493ee30eab1da091dc251b7adb6cb4bcc29ce121b3451ae355c1c77d80c4c"
 
@@ -119,7 +115,7 @@ trusted_hash = "sha256:005493ee30eab1da091dc251b7adb6cb4bcc29ce121b3451ae355c1c7
 enabled = true
 trusted_hash = "sha256:62806202256e7507b64479e59afc9cfa5628a70f33c0d7a908f4f27635790fdb"
 
-[hooks.state."/Users/jasoncaserta/.codex/hooks.json:pre_tool_use:1:0"]
+[hooks.state."/Users/jasoncaserta/.codex/hooks.json:pre_tool_use:0:0"]
 trusted_hash = "sha256:3bae56489322bc5ee87a8001e3caeb68609bbcbcca2dd6a838e756dd47f57931"
 
 [hooks.state."/Users/jasoncaserta/.codex/hooks.json:post_tool_use:0:0"]

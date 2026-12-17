@@ -56,7 +56,6 @@ The installer manages the following files.
 |------|---------------|-------|
 | `~/.claude/settings.json` | `claude/settings.json` | Hooks config |
 | `~/.claude/CLAUDE.md` | `claude/CLAUDE.md` | Global instructions |
-| `~/.claude/RTK.md` | `claude/RTK.md` | RTK usage notes loaded by Claude |
 | `~/.codex/hooks.json` | `codex/hooks.json` | Hooks config |
 | `~/.codex/config.toml` | `codex/config.toml` | Model, features, trust levels, MCP servers |
 | `~/.codex/AGENTS.md` | `codex/AGENTS.md` | Global Codex instructions |
@@ -64,11 +63,8 @@ The installer manages the following files.
 | `~/.gemini/config/hooks.json` | `gemini/antigravity-hooks.json` | Antigravity CLI tab hooks |
 | `~/.gemini/settings.json` | `gemini/settings.json` | Legacy Gemini CLI settings |
 | `~/.gemini/GEMINI.md` | `gemini/GEMINI.md` | Global instructions |
-| `~/.gemini/RTK.md` | `gemini/RTK.md` | RTK usage notes loaded by Gemini |
 | `~/.gemini/hooks/` | `gemini/hooks/` | Gemini shell-command rewrite hook |
 | `~/.gemini/policies/` | `gemini/policies/` | Auto-allow rules for Gemini |
-
-RTK is installed by Homebrew and reduces shell-output token usage. Claude and legacy Gemini CLI rewrite supported shell commands automatically through hooks. Codex rewrites them through the `rtk hook` PreToolUse hook in `codex/hooks.json`. Check savings with `rtk gain`.
 
 **Conversation restore**
 
@@ -129,7 +125,6 @@ The following are installed automatically by `install.sh`:
 - [eza](https://github.com/eza-community/eza)
 - [zoxide](https://github.com/ajeetdsouza/zoxide)
 - [fzf](https://github.com/junegunn/fzf)
-- [rtk](https://github.com/rtk-ai/rtk)
 - [zsh-autosuggestions](https://github.com/zsh-users/zsh-autosuggestions)
 - [JetBrainsMono Nerd Font](https://www.nerdfonts.com)
 

@@ -5,30 +5,7 @@
   },
   "includeCoAuthoredBy": false,
   "permissions": {
-    "allow": [
-      "Bash(rtk --version)",
-      "Bash(rtk ls *)",
-      "Bash(rtk read *)",
-      "Bash(rtk find *)",
-      "Bash(rtk grep *)",
-      "Bash(rtk smart *)",
-      "Bash(rtk diff *)",
-      "Bash(rtk wc *)",
-      "Bash(rtk gain *)",
-      "Bash(rtk discover *)",
-      "Bash(rtk session *)",
-      "Bash(rtk git status *)",
-      "Bash(rtk git diff *)",
-      "Bash(rtk git log *)",
-      "Bash(rtk git show *)",
-      "Bash(rtk gh pr list *)",
-      "Bash(rtk gh pr view *)",
-      "Bash(rtk gh pr diff *)",
-      "Bash(rtk gh issue list *)",
-      "Bash(rtk gh issue view *)",
-      "Bash(rtk gh run list *)",
-      "Bash(rtk gh run view *)"
-    ]
+    "allow": []
   },
   "model": "opus[1m]",
   "hooks": {
@@ -49,15 +26,6 @@
           {
             "type": "command",
             "command": "\"$HOME/.notify.sh\" --agent Claude question"
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "rtk hook claude"
           }
         ]
       }
@@ -195,7 +163,7 @@
       "### User-specific",
       "**Primary use of Claude Code**: software development (personal/hobby project — Goal Score, a weekly self-commitment scoreboard app)",
       "**Trusted repo**: /Users/jasoncaserta/Projects/goal-score and its remote github.com/jasoncaserta/goal-score (private) — as this repo's own work, confidential material here is fine; ported/external content is not",
-      "**Org-specific CLIs**: None configured — project tooling observed: xcrun, xcodebuild, rtk, swift, osascript, security, xcodegen (Xcode/Swift development stack)"
+      "**Org-specific CLIs**: None configured — project tooling observed: xcrun, xcodebuild, swift, osascript, security, xcodegen (Xcode/Swift development stack)"
     ]
   }
 }
