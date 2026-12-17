@@ -14,7 +14,6 @@ restore only recreates windows and runs each provider's resume command.
                             --fresh (startup only) also reopens shell tabs and
                             replaces the session's empty first shell.
   tabs.py reopen            Reopen the most recently closed conversation (Cmd+Shift+T).
-  tabs.py group             Keep each project's tabs together and label the groups.
 """
 import fcntl
 import json
@@ -355,61 +354,6 @@ def restore(path=None, fresh=False):
     write_state()
 
 
-def project(path, cache):
-    # A tab's project: its git repository (worktrees count as their main
-    # repository), otherwise its folder.
-    if path not in cache:
-        try:
-            common = subprocess.run(["git", "-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                                    capture_output=True, text=True, timeout=2).stdout.strip()
-        except (OSError, subprocess.TimeoutExpired):
-            common = ""
-        root = str(Path(common).parent) if common.endswith("/.git") else path
-        cache[path] = (root, "~" if root == str(Path.home()) else Path(root).name or root)
-    return cache[path]
-
-
-def group():
-    # Groups keep the order of their first tab; tabs keep their order within a
-    # group. move-window, unlike swap-window, leaves the selected tab selected.
-    with state_lock("group"):
-        rows = tmux("list-panes", "-s", "-t", "=" + SESSION, "-F",
-                    SEP.join(["#{window_index}", "#{window_id}", "#{pane_active}",
-                              "#{pane_current_path}", "#{@agent_cli}", "#{@tab_group}"])).splitlines()
-        windows = {}
-        for row in rows:
-            index, wid, pane_active, path, cli, label = row.split(SEP)
-            w = windows.setdefault(wid, {"index": int(index), "label": label})
-            # The agent pane decides, otherwise the active pane.
-            if cli or (pane_active == "1" and "agent" not in w):
-                w["path"] = path
-                if cli:
-                    w["agent"] = True
-        cache = {}
-        order = sorted(windows, key=lambda wid: windows[wid]["index"])
-        groups = {}
-        for wid in order:
-            groups.setdefault(project(windows[wid].get("path") or str(Path.home()), cache)[0], []).append(wid)
-        wanted = [wid for members in groups.values() for wid in members]
-        for previous, wid in zip(wanted, wanted[1:]):
-            current = sorted(windows, key=lambda w: windows[w]["index"])
-            if current.index(wid) != current.index(previous) + 1:
-                tmux("move-window", "-a", "-s", wid, "-t", previous)
-                for w, i in zip(*[iter(tmux("list-windows", "-t", "=" + SESSION, "-F",
-                                            "#{window_id} #{window_index}").split())] * 2):
-                    windows[w]["index"] = int(i)
-        # Label each group's first tab, once there is more than one project.
-        for root, members in groups.items():
-            label = project(windows[members[0]].get("path") or str(Path.home()), cache)[1] if len(groups) > 1 else ""
-            for wid in members:
-                want = label if wid == members[0] else ""
-                if windows[wid]["label"] != want:
-                    if want:
-                        tmux("set", "-wq", "-t", wid, "@tab_group", want)
-                    else:
-                        tmux("set", "-wuq", "-t", wid, "@tab_group")
-
-
 if __name__ == "__main__":
     command, args = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else ("", [])
     try:
@@ -427,8 +371,6 @@ if __name__ == "__main__":
             # Serialize the open-session check through publishing the new pane IDs.
             with state_lock("open"):
                 restore(*[a for a in args if a != "--fresh"], fresh="--fresh" in args)
-        elif command == "group" and not args:
-            group()
         elif command == "reopen" and not args:
             with state_lock("open"):
                 reopen()
