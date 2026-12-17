@@ -369,6 +369,12 @@ check "finishing on another tab leaves ✓, not !" \
   '[[ "$(t display -p -t "$sh_win" "#{@agent_state}#{@needs_attention}")" == done ]]'
 wait_for 3 'grep -q showNotify "$FAKE_OPEN_LOG" 2>/dev/null'
 check "and sends an alert" 'grep -q showNotify "$FAKE_OPEN_LOG" 2>/dev/null'
+t send-keys -t "$sh_win" 'sleep 3.5; false' Enter
+wait_for 7 '[[ "$(t display -p -t "$sh_win" "#{@agent_state}")" == error ]]'
+check "a failed command leaves ×, not ✓" '[[ "$(t display -p -t "$sh_win" "#{@agent_state}")" == error ]]'
+last_alert() { grep showNotify "$FAKE_OPEN_LOG" | tail -1 | sed 's/.*message=\([^&]*\).*/\1/; s/%2B/+/g; s/%2F/\//g; s/%3D/=/g' | base64 -d; }
+wait_for 3 'last_alert | grep -q "^failed (exit 1) after [0-9]s$"'
+check "and its alert says it failed" 'last_alert | grep -q "^failed (exit 1) after [0-9]s$"'
 t send-keys -t "$sh_win" 'true' Enter
 sleep 1.5
 check "a quick command doesn't spin" '[[ -z "$(t display -p -t "$sh_win" "#{@agent_state}")" ]]'

@@ -73,8 +73,14 @@ _terminal_alert_precmd() {
     notify_message=$(tmux display-message -p -t "${TMUX_PANE}" '#{window_name}' 2>/dev/null || printf '%s' "$notify_message")
   fi
 
-  # The tab shows ✓ itself (_shell_tab_precmd), so skip notify.sh's !.
-  (DOTFILES_TAB_STATE=1 "$HOME/.notify.sh" "$notify_message" "done!" "$tmux_window_id") >/dev/null 2>&1 &!
+  local took="${runtime}s"
+  (( runtime >= 60 )) && took="$(( runtime / 60 ))m$(( runtime % 60 ))s"
+  (( runtime >= 3600 )) && took="$(( runtime / 3600 ))h$(( runtime % 3600 / 60 ))m"
+  local outcome="done in $took"
+  (( _terminal_alert_status == 0 )) || outcome="failed (exit $_terminal_alert_status) after $took"
+
+  # The tab shows ✓ or × itself (_shell_tab_precmd), so skip notify.sh's !.
+  (DOTFILES_TAB_STATE=1 "$HOME/.notify.sh" "$notify_message" "$outcome" "$tmux_window_id") >/dev/null 2>&1 &!
 }
 
 # A shell command running over a second spins the tab like an agent, and
@@ -106,7 +112,8 @@ _shell_tab_precmd() {
     state=done
   fi
   if [[ "$state" == done ]]; then
-    tmux set -wq -t "$win" @agent_state done
+    (( _terminal_alert_status == 0 )) || state=error
+    tmux set -wq -t "$win" @agent_state "$state"
   else
     tmux set -wuq -t "$win" @agent_state \; set -wuq -t "$win" @agent_name \; set -wuq -t "$win" @agent_pane
   fi
@@ -394,6 +401,7 @@ tmux (prefix Ctrl-A)
   prefix h/j/k/l   Navigate panes
   prefix r         Reload tmux config
   prefix Ctrl-r    Reopen tabs from the last save
+  prefix F         Search a shell tab's history (n/N, q quits)
   M-Left           Previous tab
   M-Right          Next tab
   Middle-click     Kill clicked tab
