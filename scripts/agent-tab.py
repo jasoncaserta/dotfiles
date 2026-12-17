@@ -21,7 +21,62 @@ FILLER = set("a an the it to in on for of and with my our this that is are can c
              "so not isnt doesnt from when thing think still really".split())
 
 
+# The spinner's control-mode connection, while it runs. Other tools that look
+# for a client must skip it: #{client_control_mode} is 1.
+control = None
+NOT_CONTROL = "#{!=:#{client_control_mode},1}"
+
+
+class Control:
+    """One tmux connection that takes many commands. Starting a tmux client for
+    each spinner frame cost about 20% of a CPU core; this costs almost none."""
+
+    def __init__(self):
+        self.proc = subprocess.Popen(
+            ["tmux", "-C", "attach", "-f", "no-output,ignore-size"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, errors="replace", bufsize=1)
+        self.reply(["attach"])  # tmux answers the attach first, with an empty block.
+
+    def run(self, args):
+        words = []
+        for a in args:
+            if a == ";":
+                words.append(";")  # Command separator, as on the command line.
+            elif "'" not in a:
+                words.append("'" + a + "'")
+            else:
+                words.append('"' + re.sub(r'([\\"$~])', r"\\\1", a) + '"')
+        self.proc.stdin.write(" ".join(words) + "\n")
+        # Each command on the line gets its own reply.
+        return "\n".join(filter(None, [self.reply(args) for _ in range(args.count(";") + 1)]))
+
+    def reply(self, args):
+        out, end = [], None
+        for line in self.proc.stdout:
+            line = line.rstrip("\n")
+            if end is None:
+                if line.startswith("%begin "):
+                    end = line.split(" ", 1)[1]  # Matches its %end or %error line.
+            elif line in ("%end " + end, "%error " + end):
+                if line.startswith("%error"):
+                    raise subprocess.CalledProcessError(1, ["tmux", *args], "\n".join(out))
+                return "\n".join(out)
+            else:
+                out.append(line)
+        raise OSError("tmux control connection closed")
+
+    def close(self):
+        try:
+            self.proc.stdin.close()
+            self.proc.wait(timeout=2)
+        except (OSError, subprocess.TimeoutExpired):
+            self.proc.kill()
+
+
 def tmux(*args):
+    if control:
+        return control.run(args).rstrip("\n")
     return subprocess.check_output(["tmux", *args], text=True).rstrip("\n")
 
 
@@ -145,50 +200,63 @@ def stopped(pane, agent, quiet, footer):
 
 def spin():
     # One clock across all running tabs. No permanent daemon or per-tab timer.
+    global control
     socket = tmux("display-message", "-p", "#{socket_path}")
     with open(socket + ".agent-spin.lock", "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-        # Dotfiles Agent Tabs, 16 rotations of the same round-ended arc.
-        frames = itertools.cycle(map(chr, range(0xF5001, 0xF5011)))
-        poll = 0
-        quiet = {}  # Claude panes seen without a busy or prompt hint, by poll count.
-        while True:
-            # Waiting tabs are watched too: a denied prompt fires no hook.
-            tabs = tmux("list-windows", "-a", "-F",
-                        "#{@agent_pane} #{@agent_name} #{@agent_state} #{?@agent_probe,1,0} #{?@agent_since,#{@agent_since},0}",
-                        "-f", "#{&&:#{session_attached},#{||:#{==:#{@agent_state},running},"
-                              "#{||:#{==:#{@agent_state},approval},#{==:#{@agent_state},question}}}}",
-                        ";", "set", "-gq", "@agent_frame", next(frames))
-            if not tabs:
-                return
-            if time.monotonic() >= poll:
-                for row in tabs.splitlines():
-                    if len(row.split()) != 5:
+        control = Control()
+        try:
+            spin_tabs()
+        finally:
+            control.close()
+            control = None
+
+
+def spin_tabs():
+    # Dotfiles Agent Tabs, 16 rotations of the same round-ended arc.
+    frames = itertools.cycle(map(chr, range(0xF5001, 0xF5011)))
+    poll = 0
+    quiet = {}  # Claude panes seen without a busy or prompt hint, by poll count.
+    while True:
+        # Waiting tabs are watched too: a denied prompt fires no hook.
+        # Only sessions you have open: the spinner's own connection doesn't count.
+        seen = set(tmux("list-clients", "-F", "#{session_id}", "-f", NOT_CONTROL).split())
+        tabs = tmux("list-windows", "-a", "-F",
+                    "#{session_id} #{@agent_pane} #{@agent_name} #{@agent_state} #{?@agent_probe,1,0} #{?@agent_since,#{@agent_since},0}",
+                    "-f", "#{||:#{==:#{@agent_state},running},"
+                          "#{||:#{==:#{@agent_state},approval},#{==:#{@agent_state},question}}}",
+                    ";", "set", "-gq", "@agent_frame", next(frames))
+        tabs = "\n".join(row.split(" ", 1)[1] for row in tabs.splitlines() if row.split(" ", 1)[0] in seen)
+        if not tabs:
+            return
+        if time.monotonic() >= poll:
+            for row in tabs.splitlines():
+                if len(row.split()) != 5:
+                    continue
+                pane, agent, state, probed, since = row.split()
+                try:
+                    if agent == "Shell":
+                        continue  # zsh sets and clears a shell command's state.
+                    footer = screen_footer(pane)
+                    # A new turn starts before its busy hint is drawn, while the
+                    # last turn's "Interrupted" notice is still on screen.
+                    if time.time() - float(since) > 3 and stopped(pane, agent, quiet, footer):
+                        handle(pane, agent, "idle", {}, probe=state)
+                        quiet.pop(pane, None)
                         continue
-                    pane, agent, state, probed, since = row.split()
-                    try:
-                        if agent == "Shell":
-                            continue  # zsh sets and clears a shell command's state.
-                        footer = screen_footer(pane)
-                        # A new turn starts before its busy hint is drawn, while the
-                        # last turn's "Interrupted" notice is still on screen.
-                        if time.time() - float(since) > 3 and stopped(pane, agent, quiet, footer):
-                            handle(pane, agent, "idle", {}, probe=state)
-                            quiet.pop(pane, None)
-                            continue
-                        # Read the screen only for waits it set itself, never a hook's.
-                        if agent == "Claude" or (state != "running" and probed != "1"):
-                            continue
-                        detected = screen_event(footer, agent)
-                        if detected != state and (detected or state != "running"):
-                            handle(pane, agent, detected or "running", {}, probe=state)
-                    except subprocess.CalledProcessError:
-                        continue  # Tab closed between list and capture.
-                poll = time.monotonic() + 1
-            time.sleep(0.065 if " running" in tabs else 1)
+                    # Read the screen only for waits it set itself, never a hook's.
+                    if agent == "Claude" or (state != "running" and probed != "1"):
+                        continue
+                    detected = screen_event(footer, agent)
+                    if detected != state and (detected or state != "running"):
+                        handle(pane, agent, detected or "running", {}, probe=state)
+                except subprocess.CalledProcessError:
+                    continue  # Tab closed between list and capture.
+            poll = time.monotonic() + 1
+        time.sleep(0.065 if " running" in tabs else 1)
 
 
 def find_pane(agent, data):
@@ -284,7 +352,7 @@ def handle(pane, agent, event, data, probe=None):
     if state == previous:
         return
     visible = any(row.startswith(pane + " ") and "focused" in row.split(" ", 1)[1].split(",")
-                  for row in tmux("list-clients", "-F", "#{pane_id} #{client_flags}").splitlines())
+                  for row in tmux("list-clients", "-F", "#{pane_id} #{client_flags}", "-f", NOT_CONTROL).splitlines())
     if state == "done" and visible:
         state = "idle"
     tmux("set", "-wq", "-t", win, "@agent_state", state,

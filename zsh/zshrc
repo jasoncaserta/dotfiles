@@ -102,7 +102,7 @@ _shell_tab_precmd() {
   [[ "${info%%|*}" == Shell ]] || return 0
   local win="${info#*|}" state=idle
   if (( SECONDS - _terminal_alert_started_at >= TERMINAL_ALERT_MIN_SECONDS && _terminal_alert_status != 130 )) && \
-      ! tmux list-clients -F '#{pane_id} #{client_flags}' 2>/dev/null | grep -q "^$TMUX_PANE .*focused"; then
+      ! tmux list-clients -f '#{!=:#{client_control_mode},1}' -F '#{pane_id} #{client_flags}' 2>/dev/null | grep -q "^$TMUX_PANE .*focused"; then
     state=done
   fi
   if [[ "$state" == done ]]; then

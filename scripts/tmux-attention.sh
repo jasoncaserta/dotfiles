@@ -13,7 +13,7 @@ case "$action" in
   select|focus)
     [[ -n "$window_id" ]] || exit 0
     # A background Ghostty window can still have a selected tab.
-    case "$(tmux list-clients -F '#{window_id} #{client_flags}' -f '#{m:*focused*,#{client_flags}}')" in
+    case "$(tmux list-clients -F '#{window_id} #{client_flags}' -f '#{&&:#{m:*focused*,#{client_flags}},#{!=:#{client_control_mode},1}}')" in
       *"$window_id "*) ;;
       *) exit 0 ;;
     esac
