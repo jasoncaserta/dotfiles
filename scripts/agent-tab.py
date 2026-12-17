@@ -148,7 +148,7 @@ def spin():
         while True:
             # Waiting tabs are watched too: a denied prompt fires no hook.
             tabs = tmux("list-windows", "-a", "-F",
-                        "#{@agent_pane} #{@agent_name} #{@agent_state} #{?@agent_probe,1,0}",
+                        "#{@agent_pane} #{@agent_name} #{@agent_state} #{?@agent_probe,1,0} #{?@agent_since,#{@agent_since},0}",
                         "-f", "#{&&:#{session_attached},#{||:#{==:#{@agent_state},running},"
                               "#{||:#{==:#{@agent_state},approval},#{==:#{@agent_state},question}}}}",
                         ";", "set", "-gq", "@agent_frame", next(frames))
@@ -156,11 +156,13 @@ def spin():
                 return
             if time.monotonic() >= poll:
                 for row in tabs.splitlines():
-                    if len(row.split()) != 4:
+                    if len(row.split()) != 5:
                         continue
-                    pane, agent, state, probed = row.split()
+                    pane, agent, state, probed, since = row.split()
                     try:
-                        if interrupted(pane):
+                        # A new turn starts before its busy hint is drawn, while the
+                        # last turn's "Interrupted" notice is still on screen.
+                        if time.time() - float(since) > 3 and interrupted(pane):
                             handle(pane, agent, "idle", {}, probe=state)
                             continue
                         # Read the screen only for waits it set itself, never a hook's.
@@ -267,6 +269,7 @@ def handle(pane, agent, event, data, probe=None):
     tmux("set", "-wq", "-t", win, "@agent_state", state,
          ";", "set", "-wq", "-t", win, "@agent_pane", pane,
          ";", "set", "-wq", "-t", win, "@agent_name", agent,
+         ";", "set", "-wq", "-t", win, "@agent_since", str(int(time.time())),
          ";", "set", "-wq", "-t", win, "@agent_probe",
          "1" if probe and state in ("question", "approval") else "0",
          ";", "set", "-wuq", "-t", win, "@needs_attention")

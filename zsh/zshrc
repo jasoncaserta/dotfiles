@@ -178,7 +178,7 @@ _tmux_run_agent() {
     if [[ -n "$win" ]]; then
       tmux set -wuq -t "$win" @dotfiles_restore_keep_name \; \
         set -wuq -t "$win" @agent_state \; set -wuq -t "$win" @agent_name \; \
-        set -wuq -t "$win" @agent_pane \; set -wuq -t "$win" @agent_probe \; \
+        set -wuq -t "$win" @agent_pane \; set -wuq -t "$win" @agent_probe \; set -wuq -t "$win" @agent_since \; \
         set -puq -t "$TMUX_PANE" @agent_cli \; set -puq -t "$TMUX_PANE" @agent_session 2>/dev/null
       # Record the exit now, so Cmd+Shift+T keeps the order of quick closes.
       python3 "$(cat "$HOME/.config/dotfiles/path" 2>/dev/null)/scripts/tabs.py" closed >/dev/null 2>&1 &!
