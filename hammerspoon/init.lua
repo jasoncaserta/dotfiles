@@ -272,6 +272,26 @@ urlEvent.bind("dismissallnotify", function()
     dismissAllNotify()
 end)
 
+-- TH80 knob click sends Mute: use it to toggle output between headphones
+-- (BIGFOOT) and speakers (KinMax). Catches Mute from every keyboard.
+local audioToggle = { "BIGFOOT", "KinMax USB Audio-B2" }
+local muteTap = hs.eventtap.new({hs.eventtap.event.types.systemDefined}, function(event)
+    local key = event:systemKey()
+    if key.key ~= "MUTE" then return false end
+    if key.down and not key["repeat"] then
+        local current = hs.audiodevice.defaultOutputDevice()
+        local target = (current and current:name() == audioToggle[1]) and audioToggle[2] or audioToggle[1]
+        local dev = hs.audiodevice.findOutputByName(target)
+        if dev and dev:setDefaultOutputDevice() then
+            dev:setDefaultEffectDevice()
+        else
+            hs.alert.show("Output not found: " .. target, 1.5)
+        end
+    end
+    return true
+end)
+muteTap:start()
+
 -- install.sh can't read macOS's privacy database, so report Accessibility here.
 do
     local dir = os.getenv("HOME") .. "/.local/state/dotfiles"
