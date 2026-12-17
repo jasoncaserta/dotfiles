@@ -66,6 +66,22 @@ cleanup() { t kill-server 2>/dev/null; rm -rf "$TMP" "$TMUX_TMPDIR"; }
 trap cleanup EXIT
 ALL="$U1 $U2 $U3"
 
+echo "=== follower hook upgrades ==="
+check_hook_upgrade() {
+  jq -e -L "$REPO/scripts" --arg provider "${1%/*}" '
+    include "agent-hooks";
+    .hooks as $new |
+    [{hooks: [{type: "command", command: "local-hook"}]}] as $custom |
+    legacy_commands[$provider] | with_entries(.value |= map({hooks: [{type: "command", command: .}]})) |
+    .Stop += $custom |
+    merge_agent_hooks($provider; $new) | merge_agent_hooks($provider; $new) |
+    . == ($new | .Stop = ($custom + .Stop))
+  ' "$REPO/$1" >/dev/null
+}
+for config in claude/settings.json codex/hooks.json; do
+  check "$config keeps custom hooks on repeat upgrades" 'check_hook_upgrade "$config"'
+done
+
 echo "=== save ==="
 start_server
 for spec in "claude --resume $U1" "codex resume $U2" "agy --conversation $U3"; do
@@ -123,9 +139,13 @@ start_server
 t send-keys -t main 'echo unfinished'
 sleep 0.5
 first=$(t display -p -t main '#{window_id}')
-tabs restore "$TMP/saved.json"
+jq '.tabs += [.tabs[] | select(.cli == "claude")]' "$TMP/saved.json" > "$TMP/duplicates.json"
+tabs restore "$TMP/duplicates.json" &
+restore_pid=$!
+tabs restore "$TMP/duplicates.json"
+wait "$restore_pid"
 wait_for 15 '[[ "$(sessions)" == "$ALL " ]]'
-check "conversations are added" '[[ "$(sessions)" == "$ALL " ]]'
+check "concurrent restores and duplicate rows open each conversation once" '[[ "$(sessions)" == "$ALL " ]]'
 check "the existing shell and its unfinished input survive" \
   't capture-pane -p -t "$first" 2>/dev/null | grep -q "echo unfinished"'
 
@@ -141,7 +161,8 @@ check "restore with no file skips this server's own save" '[[ "$(sessions)" == "
 
 echo "=== a CLI exit and a tab close keep their order ==="
 sleep 2
-t send-keys -t "$(window_of "$U1")" C-c   # The CLI in U1 exits; its tab stays.
+exited=$(window_of "$U1")
+t send-keys -t "$exited" C-c   # The CLI in U1 exits; its tab stays.
 sleep 0.3
 t kill-window -t "$(window_of "$U2")"
 sleep 0.5
@@ -149,6 +170,11 @@ check "closed list is in close order" '[[ "$(closed_order)" == *"$U1 $U2" ]]'
 tabs reopen
 wait_for 10 '[[ -n "$(window_of "$U2")" ]]'
 check "Cmd+Shift+T reopens the tab closed last" '[[ -n "$(window_of "$U2")" && -z "$(window_of "$U1")" ]]'
+
+t send-keys -t "$exited" 'echo title-test' Enter
+wait_for 5 '[[ "$(t display -p -t "$exited" "#{window_name}")" == zsh ]]'
+check "restored tab returns to normal shell naming after exit" \
+  '[[ "$(t display -p -t "$exited" "#{window_name}#{@dotfiles_restore_keep_name}")" == zsh ]]'
 
 echo "=== a tab closed right after restore can be reopened ==="
 t kill-server

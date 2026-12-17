@@ -145,7 +145,7 @@ Use leader mode explicitly:
 
 **Leader** — sets up full symlinks so edits to your dotfiles (e.g. `~/.zshrc`) write directly into the repo. Just commit and push. `git pull` on any other machine picks up changes immediately.
 
-**Follower** — never touches your existing config files. Appends include directives alongside your existing settings. For Claude and Codex hooks it merges only events not already defined. Re-running is safe — all steps are idempotent.
+**Follower** — appends include directives alongside your existing settings. Upgrades remove the old dotfiles notification and RTK hooks and add missing Claude and Codex handlers while preserving custom hooks for the same events.
 
 To get updates as a follower: `git pull && ./install.sh`. Behavior changes are picked up by `git pull` alone; new features require re-running `install.sh`.
 

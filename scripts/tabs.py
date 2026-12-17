@@ -115,7 +115,7 @@ def remember_closed(path):
     # Only add ones not yet recorded: `closed` records tabs the moment they
     # close, and that order must survive the later, batched save. The snapshot
     # is taken under the lock, so closes a moment apart stay in order.
-    with closed_lock():
+    with state_lock("closed"):
         tabs = snapshot()
         try:
             previous = load(path)
@@ -132,9 +132,9 @@ def remember_closed(path):
         return tabs
 
 
-def closed_lock():
+def state_lock(name):
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    lock = open(STATE_DIR / "closed.lock", "w")
+    lock = open(STATE_DIR / f"{name}.lock", "w")
     fcntl.flock(lock, fcntl.LOCK_EX)
     return lock
 
@@ -157,7 +157,7 @@ def reopen():
     # Save now: a tab closed a moment ago may still be waiting on the delayed save.
     write_state()
     open_sessions = set(tmux("list-panes", "-s", "-t", "=" + SESSION, "-F", "#{@agent_session}").split()) - {""}
-    with closed_lock():
+    with state_lock("closed"):
         closed = load_closed()
         while closed:
             tab = closed.pop()
@@ -274,6 +274,8 @@ def restore(path=None, fresh=False):
         if not fresh and not tab.get("session"):
             continue
         wid = open_tab(tab)
+        if tab.get("session"):
+            open_sessions.add(tab["session"])
         created += 1
         if tab.get("active"):
             active = wid
@@ -297,9 +299,12 @@ if __name__ == "__main__":
         elif command == "closed" and not args:
             closed_now()
         elif command == "restore" and len([a for a in args if a != "--fresh"]) <= 1:
-            restore(*[a for a in args if a != "--fresh"], fresh="--fresh" in args)
+            # Serialize the open-session check through publishing the new pane IDs.
+            with state_lock("open"):
+                restore(*[a for a in args if a != "--fresh"], fresh="--fresh" in args)
         elif command == "reopen" and not args:
-            reopen()
+            with state_lock("open"):
+                reopen()
         else:
             sys.exit(__doc__)
     except subprocess.CalledProcessError:

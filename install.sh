@@ -44,10 +44,7 @@ append_if_missing() {
   fi
 }
 
-# Merge agent settings from $src into $dst, preserving machine-local keys.
-# Applies hooks, permissions, and other dotfile settings from src into dst,
-# but never overwrites any key already present in dst. Safe to re-run; existing
-# local config is never clobbered.
+# Keep machine-local settings and migrate the old dotfiles hooks on upgrades.
 merge_settings_json() {
   local src="$1" dst="$2"
   mkdir -p "$(dirname "$dst")"
@@ -60,19 +57,13 @@ merge_settings_json() {
     green "  created $dst"
     return
   fi
-  local tmp skipped_keys skipped_hooks skipped_mcp
+  local tmp skipped_keys skipped_mcp
   tmp=$(mktemp)
 
   skipped_keys=$(jq -rn --slurpfile d "$dst" --slurpfile s "$src" '
     [($s[0] | keys[]) |
       select(. != "mcpServers" and . != "hooks" and . != "permissions") |
       select($d[0][.] != null and $d[0][.] != $s[0][.])
-    ] | join(", ")
-  ')
-
-  skipped_hooks=$(jq -rn --slurpfile d "$dst" --slurpfile s "$src" '
-    [($s[0].hooks // {}) | keys[] |
-      select(. as $k | ($d[0].hooks // {})[$k] != null and ($d[0].hooks // {})[$k] != ($s[0].hooks // {})[$k])
     ] | join(", ")
   ')
 
@@ -84,7 +75,8 @@ merge_settings_json() {
 
   # Deep-merge: for every top-level key in src, copy it into dst only if dst
   # doesn't already have it. Shared structured keys are merged below.
-  jq -s '
+  jq -L "$DOTFILES/scripts" --arg provider "$(basename "$(dirname "$src")")" -s '
+    include "agent-hooks";
     .[0] as $dst | .[1] as $src |
     reduce ($src | keys[]) as $k (
       $dst;
@@ -92,8 +84,8 @@ merge_settings_json() {
         if .[$k] == null then .[$k] = $src[$k] else . end
       end
     ) |
-    if ($src.hooks // null) != null then
-      .hooks = (($dst.hooks // {}) + (($src.hooks // {}) | with_entries(select(.key as $k | ($dst.hooks // {})[$k] == null))))
+    if $src.hooks != null or ($provider == "gemini" and .hooks != null) then
+      .hooks = ((.hooks // {}) | merge_agent_hooks($provider; $src.hooks // {}))
     else . end |
     if ($src.mcpServers // null) != null then
       .mcpServers = (($dst.mcpServers // {}) + (($src.mcpServers // {}) | with_entries(select(.key as $k | ($dst.mcpServers // {})[$k] == null))))
@@ -101,45 +93,16 @@ merge_settings_json() {
     if (($src.permissions.allow // null) != null or ($dst.permissions.allow // null) != null) then
       .permissions.allow = ((($dst.permissions.allow // []) + ($src.permissions.allow // [])) | unique)
     else . end
-  ' "$dst" "$src" > "$tmp" && mv "$tmp" "$dst"
+  ' "$dst" "$src" > "$tmp" || { rm -f "$tmp"; return 1; }
+  mv "$tmp" "$dst"
 
   green "  merged $dst"
-  if [[ -n "$skipped_keys" || -n "$skipped_hooks" || -n "$skipped_mcp" ]]; then
+  if [[ -n "$skipped_keys" || -n "$skipped_mcp" ]]; then
     yellow "  WARNING: $dst has local conflicts — full dotfile install not applied"
     [[ -n "$skipped_keys" ]] && yellow "    skipped keys (local differs): $skipped_keys"
-    [[ -n "$skipped_hooks" ]] && yellow "    skipped hook events (already defined): $skipped_hooks"
     [[ -n "$skipped_mcp" ]] && yellow "    skipped MCP servers (already defined): $skipped_mcp"
     yellow "    To apply dotfile values, remove conflicting keys from $dst and re-run install"
   fi
-}
-
-# Merge hooks from $src into $dst using jq.
-# Adds hook entries for any event not already defined in $dst; skips events
-# that already exist so the user's existing hooks are never overwritten.
-merge_hooks_json() {
-  local src="$1" dst="$2"
-  mkdir -p "$(dirname "$dst")"
-  if [[ ! -f "$dst" ]]; then
-    cp "$src" "$dst"
-    green "  created $dst"
-    return
-  fi
-  local tmp added skipped
-  tmp=$(mktemp)
-  added=$(jq -rn --slurpfile d "$dst" --slurpfile s "$src" \
-    '[($s[0].hooks // {}) | keys[] | select(. as $k | ($d[0].hooks // {})[$k] == null)] | select(length > 0) | join(", ")')
-  skipped=$(jq -rn --slurpfile d "$dst" --slurpfile s "$src" \
-    '[($s[0].hooks // {}) | keys[] | select(. as $k | ($d[0].hooks // {})[$k] != null)] | select(length > 0) | join(", ")')
-  jq -s '
-    .[0] as $dst | .[1] as $src |
-    $dst | .hooks = (
-      ($dst.hooks // {}) +
-      (($src.hooks // {}) | with_entries(select(.key as $k | ($dst.hooks // {})[$k] == null)))
-    )
-  ' "$dst" "$src" > "$tmp" && mv "$tmp" "$dst"
-  [[ -n "$added" ]] && green "  added hooks: $added"
-  [[ -n "$skipped" ]] && green "  skipped (already defined): $skipped"
-  green "  merged $dst"
 }
 
 # ── guard ────────────────────────────────────────────────────────────────────
@@ -274,7 +237,7 @@ else
   chmod +x "$DOTFILES/scripts/notify.sh"
   merge_settings_json "$DOTFILES/claude/settings.json"   "$HOME/.claude/settings.json"
   link "$DOTFILES/agents/AGENTS.md"       "$HOME/.claude/CLAUDE.md"
-  merge_hooks_json "$DOTFILES/codex/hooks.json"     "$HOME/.codex/hooks.json"
+  merge_settings_json "$DOTFILES/codex/hooks.json"       "$HOME/.codex/hooks.json"
   link "$DOTFILES/agents/AGENTS.md"       "$HOME/.codex/AGENTS.md"
   link "$DOTFILES/agents/AGENTS.md"       "$HOME/AGENTS.md"
   merge_settings_json "$DOTFILES/gemini/settings.json"   "$HOME/.gemini/settings.json"
