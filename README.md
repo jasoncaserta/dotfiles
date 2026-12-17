@@ -60,7 +60,6 @@ The installer manages the following files.
 | `~/.codex/hooks.json` | `codex/hooks.json` | Hooks config |
 | `~/.codex/config.toml` | `codex/config.toml` | Model, features, trust levels, MCP servers |
 | `~/.codex/AGENTS.md` | `codex/AGENTS.md` | Global Codex instructions |
-| `~/.codex/RTK.md` | `codex/RTK.md` | RTK usage notes loaded by Codex |
 | `~/.codex/rules/` | `codex/rules/` | Auto-allow rules for Codex |
 | `~/.gemini/config/hooks.json` | `gemini/antigravity-hooks.json` | Antigravity CLI tab hooks |
 | `~/.gemini/settings.json` | `gemini/settings.json` | Legacy Gemini CLI settings |
@@ -69,7 +68,7 @@ The installer manages the following files.
 | `~/.gemini/hooks/` | `gemini/hooks/` | Gemini shell-command rewrite hook |
 | `~/.gemini/policies/` | `gemini/policies/` | Auto-allow rules for Gemini |
 
-RTK is installed by Homebrew and reduces shell-output token usage. Claude and legacy Gemini CLI rewrite supported shell commands automatically through hooks. Codex loads `~/.codex/RTK.md`, which instructs it to prefix verbose shell commands with `rtk`. Check savings with `rtk gain`.
+RTK is installed by Homebrew and reduces shell-output token usage. Claude and legacy Gemini CLI rewrite supported shell commands automatically through hooks. Codex rewrites them through the `rtk hook` PreToolUse hook in `codex/hooks.json`. Check savings with `rtk gain`.
 
 **Conversation restore**
 

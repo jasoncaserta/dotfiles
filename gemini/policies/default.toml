@@ -30,12 +30,6 @@ priority = 100
 
 [[rule]]
 toolName = "run_shell_command"
-commandPrefix = "rm -f /tmp/codex-pane-watch"
-decision = "allow"
-priority = 100
-
-[[rule]]
-toolName = "run_shell_command"
 commandPrefix = "osascript -e"
 decision = "allow"
 priority = 100

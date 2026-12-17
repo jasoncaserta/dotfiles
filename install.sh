@@ -24,21 +24,6 @@ link() {
   green "  linked $dst"
 }
 
-ensure_git_clone() {
-  local repo="$1" dst="$2"
-  mkdir -p "$(dirname "$dst")"
-  if [[ -d "$dst/.git" ]]; then
-    green "  already present (skipped): $dst"
-    return
-  fi
-  if ! command -v git >/dev/null 2>&1; then
-    yellow "  git not found; skipped clone for $repo"
-    return
-  fi
-  git clone "$repo" "$dst"
-  green "  cloned $dst"
-}
-
 # Append $line to $file only if $line is not already present.
 # Skips files that are already symlinks into this repo (already "included").
 append_if_missing() {
@@ -267,7 +252,6 @@ if [[ "$role" == leader ]]; then
   link "$DOTFILES/codex/hooks.json"       "$HOME/.codex/hooks.json"
   link "$DOTFILES/codex/config.toml"      "$HOME/.codex/config.toml"
   link "$DOTFILES/codex/AGENTS.md"        "$HOME/.codex/AGENTS.md"
-  link "$DOTFILES/codex/RTK.md"           "$HOME/.codex/RTK.md"
   link "$DOTFILES/codex/rules"            "$HOME/.codex/rules"
   link "$DOTFILES/codex/AGENTS.md"        "$HOME/AGENTS.md"
   link "$DOTFILES/gemini/settings.json"   "$HOME/.gemini/settings.json"
@@ -298,7 +282,6 @@ else
   link "$DOTFILES/claude/RTK.md"          "$HOME/.claude/RTK.md"
   merge_hooks_json "$DOTFILES/codex/hooks.json"     "$HOME/.codex/hooks.json"
   link "$DOTFILES/codex/AGENTS.md"        "$HOME/.codex/AGENTS.md"
-  link "$DOTFILES/codex/RTK.md"           "$HOME/.codex/RTK.md"
   link "$DOTFILES/codex/AGENTS.md"        "$HOME/AGENTS.md"
   merge_settings_json "$DOTFILES/gemini/settings.json"   "$HOME/.gemini/settings.json"
   link "$DOTFILES/gemini/GEMINI.md"       "$HOME/.gemini/GEMINI.md"
