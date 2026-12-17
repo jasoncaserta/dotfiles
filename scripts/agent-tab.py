@@ -220,6 +220,8 @@ def find_pane(agent, data):
 def handle(pane, agent, event, data, probe=None):
     # A subagent's hooks carry the parent's tab. Only its waits matter there:
     # a blocked subagent blocks the whole turn.
+    if event == "approval" and data.get("tool_name") == "AskUserQuestion":
+        event = "question"  # Claude asks permission to show its own questions.
     sub = data.get("agent_id") or data.get("rootConversationId") not in (None, "", data.get("conversationId"))
     if sub and event not in ("approval", "question", "resume"):
         return

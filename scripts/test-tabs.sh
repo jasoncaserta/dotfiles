@@ -248,6 +248,10 @@ no_pane_hook Claude running "{\"session_id\": \"$U4\", \"cwd\": \"$TMP/shell\"}"
 check "a background Claude whose ID changed finds its tab by folder" \
   '[[ "$(t display -p -t "$claude_pane" "#{@agent_session} #{@agent_state}")" == "$U4 running" ]]'
 
+no_pane_hook Claude approval "{\"session_id\": \"$U4\", \"tool_name\": \"AskUserQuestion\"}"
+check "Claude's permission request for a question shows ?" \
+  '[[ "$(t display -p -t "$claude_pane" "#{@agent_state}")" == question ]]'
+
 echo
 if (( FAILED )); then echo "FAILED"; exit 1; fi
 echo "All tab tests passed."
