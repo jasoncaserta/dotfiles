@@ -275,7 +275,8 @@ end)
 -- TH80 knob click sends Mute: use it to toggle output between headphones
 -- (BIGFOOT) and speakers (KinMax). Catches Mute from every keyboard.
 local audioToggle = { "BIGFOOT", "KinMax USB Audio-B2" }
-local muteTap = hs.eventtap.new({hs.eventtap.event.types.systemDefined}, function(event)
+-- Global, not local: Lua garbage-collects an unreferenced local and the tap stops.
+muteTap = hs.eventtap.new({hs.eventtap.event.types.systemDefined}, function(event)
     local key = event:systemKey()
     if key.key ~= "MUTE" then return false end
     if key.down and not key["repeat"] then
