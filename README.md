@@ -13,13 +13,14 @@ Ghostty always attaches to (or creates) a session named `main`. Works in the qui
 Tabs save as they change: when a tab opens, closes, is renamed or selected, when a shell changes folder, and when an agent starts, exits or switches conversation. Each tmux server writes its own file in `~/.local/state/dotfiles/tabs/`, and the last 5 are kept. A save waits 1.5 seconds so bursts of changes become one write, and a server that is shutting down never writes a half-closed state.
 
 **Restore picker**
-On a fresh Ghostty launch when tmux is not running, an fzf picker lists saved tab sets that include at least one agent:
+On a fresh Ghostty launch when tmux is not running, an fzf picker lists saved tab sets that include at least one agent. A save whose conversations all appear in a newer one is hidden. The panel on the right lists the highlighted save's tabs; `▸` marks the tab that was selected. Enter restores, Esc starts a new session.
 
 ```
-Restore tabs? >
-> 2m ago · 5 tabs · Retailer timestamps, Agent tab restore, …
-  3h ago · 2 tabs · Flagged listing rules
-  new session
+Restore tabs >                         │   Retailer timestamps    ~/Projects/pickGPU
+  enter restore · esc new session      │ ▸ Agent tab restore      ~/Projects/dotfiles
+▌ 2m ago · 5 tabs · 4 agents           │   zsh                    ~/Projects
+  3h ago · 2 tabs · 2 agents           │
+  new session                          │
 ```
 
 If the quick terminal and a regular Ghostty window open simultaneously, both show the picker; whichever you answer first wins and the other dismisses automatically.
