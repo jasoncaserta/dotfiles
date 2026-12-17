@@ -223,6 +223,7 @@ tmux prefix is `Ctrl-A`.
 | `M-Left / M-Right` | Previous / next tab |
 | `Ctrl+A` then `Shift+M` | Toggle quiet mode for agent alerts |
 | `Middle-click status bar` | Kill clicked tab |
+| `Drag a tab` | Move it along the tab bar |
 
 Mouse text selection is overridden so that releasing the mouse copies to clipboard without scrolling to the bottom of the pane. Press `Escape` or `q` to exit copy mode and return to the bottom.
 
