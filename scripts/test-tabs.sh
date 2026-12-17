@@ -240,6 +240,14 @@ no_pane_hook Antigravity stop "{\"conversationId\": \"$U3\"}" DOTFILES_NO_TAB=1
 check "a CLI run by another agent stays out of the tab" \
   '[[ "$(t display -p -t "$w" "#{@agent_state}")" == running ]]'
 
+claude_pane=$(t display -p -t "$(window_of "$U1")" '#{pane_id}')
+no_pane_hook Claude running "{\"session_id\": \"$U4\", \"cwd\": \"$TMP/shell\"}"
+check "only a background session may match a tab with another ID" \
+  '[[ "$(t display -p -t "$claude_pane" "#{@agent_session}")" == "$U1" ]]'
+no_pane_hook Claude running "{\"session_id\": \"$U4\", \"cwd\": \"$TMP/shell\"}" CLAUDE_CODE_SESSION_KIND=bg
+check "a background Claude whose ID changed finds its tab by folder" \
+  '[[ "$(t display -p -t "$claude_pane" "#{@agent_session} #{@agent_state}")" == "$U4 running" ]]'
+
 echo
 if (( FAILED )); then echo "FAILED"; exit 1; fi
 echo "All tab tests passed."

@@ -194,8 +194,10 @@ def spin():
 
 def find_pane(agent, data):
     # The CLI runs outside its pane, so it can't say which tab it is. Match the
-    # conversation ID the tab recorded; a new chat has none yet, so match the
-    # one tab of that CLI without one, started in the same folder.
+    # conversation ID the tab recorded. Otherwise take the one tab of that CLI
+    # in the same folder that has no ID yet (a new chat), or, for a Claude
+    # background session, any ID: its ID can change while it runs, and the
+    # hook that would record the new one can't find the tab either.
     session = data.get("session_id") or data.get("conversationId") or ""
     cli = "#{==:#{@agent_cli}," + CLI[agent] + "}"
     if isinstance(session, str) and SESSION_ID.fullmatch(session):
@@ -207,7 +209,8 @@ def find_pane(agent, data):
     if isinstance(cwd, str) and cwd:
         panes = [row.split(" ", 1)[0] for row in
                  tmux("list-panes", "-a", "-F", "#{pane_id} #{pane_current_path}",
-                      "-f", "#{&&:" + cli + ",#{==:#{@agent_session},}}").splitlines()
+                      "-f", cli if os.environ.get("CLAUDE_CODE_SESSION_KIND") == "bg"
+                      else "#{&&:" + cli + ",#{==:#{@agent_session},}}").splitlines()
                  if row.split(" ", 1)[1:] == [os.path.realpath(cwd)] or row.split(" ", 1)[1:] == [cwd]]
         if len(panes) == 1:
             return panes[0]
