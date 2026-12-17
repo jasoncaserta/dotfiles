@@ -1,0 +1,44 @@
+{
+  "dotfiles-tabs": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "\"$HOME/.notify.sh\" --agent Antigravity running"
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "\"$HOME/.notify.sh\" --agent Antigravity stop"
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^(ask_question|ask_user|AskQuestion|request_user_input)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.notify.sh\" --agent Antigravity question"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^(ask_question|ask_user|AskQuestion|request_user_input)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.notify.sh\" --agent Antigravity resume"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "\"$HOME/.notify.sh\" --agent Antigravity session"
+      }
+    ]
+  }
+}

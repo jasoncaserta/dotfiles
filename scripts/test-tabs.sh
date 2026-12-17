@@ -1,0 +1,332 @@
+#!/bin/bash
+# Regression tests for tab save/restore (scripts/tabs.py).
+#
+# Runs isolated tmux servers with fake claude/codex/agy commands that only log
+# what they were asked to resume. Saved state lives in a temp folder, so real
+# tabs, conversations and usage are never touched. Run: bash scripts/test-tabs.sh
+set -uo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TMP="$(mktemp -d)"
+SOCK="tabs-test-$$"
+FAILED=0
+U1=11111111-1111-4111-8111-111111111111
+U2=22222222-2222-4222-8222-222222222222
+U3=33333333-3333-4333-8333-333333333333
+U4=44444444-4444-4444-8444-444444444444
+
+export XDG_STATE_HOME="$TMP/state" FAKE_BIN="$TMP/bin" FAKE_AGENT_LOG="$TMP/agents.log" FAKE_OPEN_LOG="$TMP/open.log"
+export ZDOTDIR="$TMP/zdot"
+# Own socket folder, and forget the real server: any tmux call that loses track
+# of the test server must find nothing, never your real tabs.
+TMUX_TMPDIR="$(mktemp -d /tmp/tabs-test.XXXX)"
+export TMUX_TMPDIR
+unset TMUX TMUX_PANE DOTFILES_AGENT_PANE CLAUDE_JOB_DIR
+mkdir -p "$FAKE_BIN" "$ZDOTDIR" "$TMP/shell"
+
+# Fake CLIs: log the call, then stay running like a TUI.
+for cli in claude codex agy; do
+  printf '#!/bin/bash\nprintf "%%s %%s\\n" "$(basename "$0")" "$*" >> "$FAKE_AGENT_LOG"\nexec sleep 600\n' \
+    > "$FAKE_BIN/$cli"
+  chmod +x "$FAKE_BIN/$cli"
+done
+# No desktop notifications: notify.sh reaches Hammerspoon through `open`.
+printf '#!/bin/sh\necho "$*" >> "$FAKE_OPEN_LOG"\n' > "$FAKE_BIN/open"
+chmod +x "$FAKE_BIN/open"
+# Load the real shell config, then put the fakes first on PATH.
+for f in .zshenv .zprofile; do
+  printf '[[ -f "$HOME/%s" ]] && source "$HOME/%s"\n' "$f" "$f" > "$ZDOTDIR/$f"
+done
+printf 'source "$HOME/.zshrc"\npath=("$FAKE_BIN" $path)\n' > "$ZDOTDIR/.zshrc"
+
+t() { tmux -L "$SOCK" "$@"; }
+tabs() { TMUX="$(t display -p '#{socket_path}'),0,0" python3 "$REPO/scripts/tabs.py" "$@"; }
+check() {
+  if eval "$2"; then printf '  [ok]  %s\n' "$1"; else printf '  [!!]  %s\n' "$1"; FAILED=1; fi
+}
+wait_for() {  # wait_for SECONDS CONDITION
+  local i
+  for (( i = 0; i < $1 * 10; i++ )); do eval "$2" && return 0; sleep 0.1; done
+  return 1
+}
+start_server() {
+  t -f "$REPO/tmux/tmux.conf" new-session -d -s main -x 200 -y 50 -c "$TMP/shell"
+  t set-environment -g DOTFILES_DIR "$REPO"
+  wait_for 10 '[[ "$(t display -p -t main "#{pane_current_command}")" == zsh ]]'
+}
+sessions() { t list-panes -s -t main -F '#{@agent_session}' | grep -v '^$' | sort | tr '\n' ' '; }
+window_of() { t list-panes -s -t main -F '#{window_id} #{@agent_session}' | awk -v s="$1" '$2 == s { print $1 }'; }
+state_file() { ls "$XDG_STATE_HOME"/dotfiles/tabs/tabs-*.json 2>/dev/null | head -1; }
+server_file() { echo "$XDG_STATE_HOME/dotfiles/tabs/tabs-$(t display -p '#{start_time}').json"; }
+closed_order() {
+  python3 -c 'import json,sys; print(" ".join(t["session"] for t in json.load(open(sys.argv[1]))))' \
+    "$XDG_STATE_HOME/dotfiles/tabs/closed.json" 2>/dev/null
+}
+saved_sessions() {
+  python3 -c 'import json,sys; print(" ".join(sorted(t["session"] for t in json.load(open(sys.argv[1]))["tabs"] if t.get("session"))))' "$1"
+}
+cleanup() { t kill-server 2>/dev/null; rm -rf "$TMP" "$TMUX_TMPDIR"; }
+trap cleanup EXIT
+ALL="$U1 $U2 $U3"
+
+echo "=== follower hook upgrades ==="
+check_hook_upgrade() {
+  jq -e -L "$REPO/scripts" --arg provider "${1%/*}" '
+    include "agent-hooks";
+    .hooks as $new |
+    [{hooks: [{type: "command", command: "local-hook"}]}] as $custom |
+    legacy_commands[$provider] | with_entries(.value |= map({hooks: [{type: "command", command: .}]})) |
+    .Stop += $custom |
+    merge_agent_hooks($provider; $new) | merge_agent_hooks($provider; $new) |
+    . == ($new | .Stop = ($custom + .Stop))
+  ' "$REPO/$1" >/dev/null
+}
+for config in claude/settings.json codex/hooks.json; do
+  check "$config keeps custom hooks on repeat upgrades" 'check_hook_upgrade "$config"'
+done
+
+echo "=== save ==="
+start_server
+# Type once zsh has run its first prompt; instant prompt draws ❯ earlier.
+wait_for 10 '[[ -n "$(t display -p -t main "#{@prompt_row}")" ]]'
+sleep 0.5
+t send-keys -t main 'echo screen-marker-$((6*7))' Enter
+for spec in "claude --resume $U1" "codex resume $U2" "agy --conversation $U3"; do
+  w=$(t new-window -d -P -F '#{window_id}' -t main: -c "$TMP/shell")
+  t send-keys -t "$w" "$spec" Enter
+done
+wait_for 15 '[[ "$(sessions)" == "$ALL " ]]'
+t select-window -t "$(window_of "$U2")"
+check "each tab records its conversation ID" '[[ "$(sessions)" == "$ALL " ]]'
+wait_for 10 '[[ -n "$(state_file)" && "$(saved_sessions "$(state_file)")" == "$ALL" ]]'
+check "state file saves all three conversations" '[[ "$(saved_sessions "$(state_file)")" == "$ALL" ]]'
+FILE="$(state_file)"
+sleep 2  # Let the save for the select-window settle.
+cp "$FILE" "$TMP/saved.json"
+
+echo "=== shutdown ==="
+t kill-server
+sleep 2
+check "killing the server keeps the saved state complete" '[[ "$(saved_sessions "$FILE")" == "$ALL" ]]'
+
+echo "=== fresh restore ==="
+: > "$FAKE_AGENT_LOG"
+start_server
+tabs restore --fresh "$TMP/saved.json"
+wait_for 15 '[[ "$(sessions)" == "$ALL " && "$(wc -l < "$FAKE_AGENT_LOG")" -ge 3 ]]'
+check "all conversations reopen" '[[ "$(sessions)" == "$ALL " ]]'
+check "each CLI gets its resume command" \
+  'grep -q -- "--resume $U1" "$FAKE_AGENT_LOG" && grep -q -- "resume $U2" "$FAKE_AGENT_LOG" && grep -q -- "--conversation $U3" "$FAKE_AGENT_LOG"'
+check "empty startup shell is replaced, shell tab restored" '[[ "$(t list-windows -t main | wc -l | tr -d " ")" == 4 ]]'
+shell_win=$(t list-panes -s -t main -F '#{window_id} #{@agent_session}' | awk 'NF == 1 { print $1 }')
+wait_for 5 't capture-pane -p -t "$shell_win" | grep -q "^screen-marker-42"'
+check "a shell tab's output comes back" 't capture-pane -p -t "$shell_win" | grep -q "^screen-marker-42"'
+check "with the old trailing prompt dropped" \
+  '[[ "$(t capture-pane -p -t "$shell_win" | grep -c "^screen-marker-42")" == 1 &&
+     "$(t capture-pane -p -t "$shell_win" | sed -n "/^screen-marker-42/,\$p" | grep -c "❯")" == 1 ]]'
+check "the saved output file is deleted after printing" '! ls "$XDG_STATE_HOME"/dotfiles/tabs/screens/*.ansi >/dev/null 2>&1'
+check "previously selected tab is selected" '[[ "$(t display -p -t main "#{window_id}")" == "$(window_of "$U2")" ]]'
+
+echo "=== merge restore ==="
+tabs restore "$TMP/saved.json"
+sleep 1
+check "open conversations are not duplicated" '[[ "$(t list-windows -t main | wc -l | tr -d " ")" == 4 ]]'
+
+echo "=== reopen order ==="
+sleep 2  # Let the restore's own saves land first.
+# Close against tab-bar order, so a save that lists tabs in bar order fails.
+t kill-window -t "$(window_of "$U2")"
+sleep 0.3
+t kill-window -t "$(window_of "$U1")"
+sleep 0.7
+tabs reopen
+wait_for 10 '[[ -n "$(window_of "$U1")" ]]'
+check "Cmd+Shift+T reopens the last closed tab first" '[[ -n "$(window_of "$U1")" && -z "$(window_of "$U2")" ]]'
+tabs reopen
+wait_for 10 '[[ -n "$(window_of "$U2")" ]]'
+check "then the one closed before it" '[[ -n "$(window_of "$U2")" ]]'
+
+echo "=== merge restore keeps your last shell ==="
+t kill-server
+sleep 1
+start_server
+t send-keys -t main 'echo unfinished'
+sleep 0.5
+first=$(t display -p -t main '#{window_id}')
+jq '.tabs += [.tabs[] | select(.cli == "claude")]' "$TMP/saved.json" > "$TMP/duplicates.json"
+tabs restore "$TMP/duplicates.json" &
+restore_pid=$!
+tabs restore "$TMP/duplicates.json"
+wait "$restore_pid"
+wait_for 15 '[[ "$(sessions)" == "$ALL " ]]'
+check "concurrent restores and duplicate rows open each conversation once" '[[ "$(sessions)" == "$ALL " ]]'
+check "the existing shell and its unfinished input survive" \
+  't capture-pane -p -t "$first" 2>/dev/null | grep -q "echo unfinished"'
+
+echo "=== prefix Ctrl-r restores the previous server's tabs ==="
+t kill-server
+sleep 1
+start_server
+t send-keys -t main "claude --resume $U4" Enter
+wait_for 10 '[[ -f "$(server_file)" && "$(saved_sessions "$(server_file)")" == "$U4" ]]'
+tabs restore
+wait_for 15 '[[ "$(sessions)" == "$ALL $U4 " ]]'
+check "restore with no file skips this server's own save" '[[ "$(sessions)" == "$ALL $U4 " ]]'
+
+echo "=== a CLI exit and a tab close keep their order ==="
+sleep 2
+exited=$(window_of "$U1")
+t send-keys -t "$exited" C-c   # The CLI in U1 exits; its tab stays.
+sleep 0.3
+t kill-window -t "$(window_of "$U2")"
+sleep 0.5
+check "closed list is in close order" '[[ "$(closed_order)" == *"$U1 $U2" ]]'
+tabs reopen
+wait_for 10 '[[ -n "$(window_of "$U2")" ]]'
+check "Cmd+Shift+T reopens the tab closed last" '[[ -n "$(window_of "$U2")" && -z "$(window_of "$U1")" ]]'
+
+t send-keys -t "$exited" 'echo title-test' Enter
+wait_for 5 '[[ "$(t display -p -t "$exited" "#{window_name}")" == zsh ]]'
+check "restored tab returns to normal shell naming after exit" \
+  '[[ "$(t display -p -t "$exited" "#{window_name}#{@dotfiles_restore_keep_name}")" == zsh ]]'
+
+echo "=== a tab closed right after restore can be reopened ==="
+t kill-server
+sleep 1
+rm -f "$XDG_STATE_HOME/dotfiles/tabs/closed.json"
+start_server
+tabs restore --fresh "$TMP/saved.json"
+wait_for 5 '[[ -n "$(window_of "$U3")" ]]'
+t kill-window -t "$(window_of "$U3")"
+sleep 0.3
+tabs reopen
+wait_for 10 '[[ -n "$(window_of "$U3")" ]]'
+check "closing within the first save delay is recorded" '[[ -n "$(window_of "$U3")" ]]'
+
+echo "=== concurrent saves ==="
+sleep 2
+errors=0
+for i in $(seq 12); do
+  TMUX="$(t display -p '#{socket_path}'),0,0" python3 -c \
+    'import sys; sys.path.insert(0, sys.argv[1]); import tabs; tabs.write_state()' "$REPO/scripts" \
+    2>>"$TMP/concurrent.err" &
+done
+wait
+check "parallel writers leave a valid file and no errors" \
+  '[[ ! -s "$TMP/concurrent.err" && "$(saved_sessions "$(server_file)")" == "$ALL" ]]'
+check "no temp files are left behind" '! ls "$XDG_STATE_HOME"/dotfiles/tabs/*.tmp >/dev/null 2>&1'
+
+echo "=== shell-only saves don't push out conversations ==="
+dir="$XDG_STATE_HOME/dotfiles/tabs"
+for i in $(seq 7); do
+  echo '{"tabs": [{"name": "zsh", "cwd": "/"}]}' > "$dir/tabs-9$i.json"
+done
+tabs save
+sleep 2.5
+agent_saves=$(grep -l '"cli"' "$dir"/tabs-*.json | wc -l | tr -d ' ')
+check "saves with conversations are kept" '(( agent_saves >= 3 ))'
+check "shell-only saves are pruned" '! ls "$dir"/tabs-9?.json >/dev/null 2>&1'
+
+echo "=== agent hooks ==="
+t set -g @agent_quiet 1  # Keep test alerts off the desktop.
+w=$(window_of "$U3")
+pane=$(t display -p -t "$w" '#{pane_id}')
+hook() {  # hook AGENT EVENT JSON
+  echo "$3" | TMUX="$(t display -p '#{socket_path}'),0,0" TMUX_PANE="$pane" \
+    python3 "$REPO/scripts/agent-tab.py" "$1" "$2"
+}
+hook Antigravity running "{\"conversationId\": \"$U3\"}"
+hook Antigravity approval "{\"conversationId\": \"$U3\", \"rootConversationId\": \"$U1\"}"
+check "a subagent's approval shows on the tab" '[[ "$(t display -p -t "$w" "#{@agent_state}")" == approval ]]'
+hook Claude session "{\"session_id\": \"$U4\", \"source\": \"startup\"}"
+hook Claude stop "{\"session_id\": \"$U4\"}"
+check "a CLI started by the tab's agent doesn't take over the tab" \
+  '[[ "$(t display -p -t "$pane" "#{@agent_session} #{@agent_cli} #{@agent_state}")" == "$U3 agy approval" ]]'
+
+no_pane_hook() {  # no_pane_hook AGENT EVENT JSON [ENV...]: as from a CLI hosted outside its pane
+  echo "$3" | env -u TMUX_PANE TMUX="$(t display -p '#{socket_path}'),0,0" "${@:4}" \
+    bash "$REPO/scripts/notify.sh" --agent "$1" "$2"
+}
+no_pane_hook Antigravity running "{\"conversationId\": \"$U3\"}"
+check "a CLI outside its pane finds its tab by conversation ID" \
+  '[[ "$(t display -p -t "$w" "#{@agent_state}")" == running ]]'
+no_pane_hook Antigravity stop "{\"conversationId\": \"$U3\"}" DOTFILES_NO_TAB=1
+check "a CLI run by another agent stays out of the tab" \
+  '[[ "$(t display -p -t "$w" "#{@agent_state}")" == running ]]'
+
+claude_pane=$(t display -p -t "$(window_of "$U1")" '#{pane_id}')
+no_pane_hook Claude running "{\"session_id\": \"$U4\", \"cwd\": \"$TMP/shell\"}"
+check "only a background session may match a tab with another ID" \
+  '[[ "$(t display -p -t "$claude_pane" "#{@agent_session}")" == "$U1" ]]'
+no_pane_hook Claude running "{\"session_id\": \"$U4\", \"cwd\": \"$TMP/shell\"}" CLAUDE_JOB_DIR=/tmp/job
+check "a background Claude whose ID changed finds its tab by folder" \
+  '[[ "$(t display -p -t "$claude_pane" "#{@agent_session} #{@agent_state}")" == "$U4 running" ]]'
+
+no_pane_hook Claude approval "{\"session_id\": \"$U4\", \"tool_name\": \"AskUserQuestion\"}"
+check "Claude's permission request for a question shows ?" \
+  '[[ "$(t display -p -t "$claude_pane" "#{@agent_state}")" == question ]]'
+
+echo "=== tab indicators ==="
+for agent in Claude Codex Antigravity; do
+  case "$agent" in
+    Claude) pane=$claude_pane ;;
+    Codex) pane=$(t display -p -t "$(window_of "$U2")" '#{pane_id}') ;;
+    Antigravity) pane=$(t display -p -t "$(window_of "$U3")" '#{pane_id}') ;;
+  esac
+  DOTFILES_CODEX_PANE="$pane" hook "$agent" question '{}'
+  check "$agent question shows ?" '[[ "$(t display -p -t "$pane" "#{E:@agent_mark}")" == *"?"* ]]'
+  DOTFILES_CODEX_PANE="$pane" hook "$agent" resume '{}'
+  check "$agent resumes after an answer" '[[ "$(t display -p -t "$pane" "#{@agent_state}")" == running ]]'
+  DOTFILES_CODEX_PANE="$pane" hook "$agent" approval '{}'
+  check "$agent approval shows !" '[[ "$(t display -p -t "$pane" "#{E:@agent_mark}")" == *"!"* ]]'
+  DOTFILES_CODEX_PANE="$pane" hook "$agent" stop '{}'
+  check "$agent unread completion shows ✓" '[[ "$(t display -p -t "$pane" "#{E:@agent_mark}")" == *"✓"* ]]'
+done
+
+check_footers() {
+  python3 -B - "$REPO/scripts/agent-tab.py" <<'PY'
+import runpy, sys
+detect = runpy.run_path(sys.argv[1])["screen_event"]
+for count in ("1 question", "1 question · 10s", "2 questions"):
+    footer = f"• working (esc to interrupt)\n• queued follow-up inputs\n  ? {count}\n    ⇧← to answer"
+    assert detect(footer, "Codex") == "question"
+assert detect("what is your favorite color?\n? for shortcuts", "Codex") == ""
+assert detect("• queued follow-up inputs\n  1 message", "Codex") == ""
+assert detect("allow for this task", "Antigravity") == "approval"
+PY
+}
+check "queued questions and permission prompts are distinct from ordinary output" check_footers
+
+echo "=== shell commands ==="
+sh_win=$(t new-window -d -P -F '#{window_id}' -t main: -c "$TMP/shell")
+wait_for 10 '[[ -n "$(t display -p -t "$sh_win" "#{@prompt_row}")" ]]'
+sleep 0.5
+t send-keys -t "$sh_win" 'sleep 3.5' Enter
+sleep 1.8
+check "a command running over a second spins the tab" '[[ "$(t display -p -t "$sh_win" "#{@agent_state}")" == running ]]'
+wait_for 5 '[[ "$(t display -p -t "$sh_win" "#{@agent_state}")" != running ]]'
+check "finishing on another tab leaves ✓, not !" \
+  '[[ "$(t display -p -t "$sh_win" "#{@agent_state}#{@needs_attention}")" == done ]]'
+wait_for 3 'grep -q showNotify "$FAKE_OPEN_LOG" 2>/dev/null'
+check "and sends an alert" 'grep -q showNotify "$FAKE_OPEN_LOG" 2>/dev/null'
+t send-keys -t "$sh_win" 'true' Enter
+sleep 1.5
+check "a quick command doesn't spin" '[[ -z "$(t display -p -t "$sh_win" "#{@agent_state}")" ]]'
+notified() { grep -c showNotify "$FAKE_OPEN_LOG" 2>/dev/null || echo 0; }
+before=$(notified)
+t send-keys -t "$sh_win" 'less /etc/hosts' Enter
+sleep 3.5
+check "a full-screen program doesn't spin" '[[ -z "$(t display -p -t "$sh_win" "#{@agent_state}")" ]]'
+t send-keys -t "$sh_win" q
+sleep 1.5
+check "quitting it sends no alert" '[[ "$(notified)" == "$before" ]]'
+t send-keys -t "$sh_win" 'sleep 10' Enter
+sleep 3.5
+t send-keys -t "$sh_win" C-c
+sleep 1.5
+check "a command stopped with Ctrl+C sends no alert or ✓" \
+  '[[ "$(notified)" == "$before" && -z "$(t display -p -t "$sh_win" "#{@agent_state}")" ]]'
+
+echo
+if (( FAILED )); then echo "FAILED"; exit 1; fi
+echo "All tab tests passed."

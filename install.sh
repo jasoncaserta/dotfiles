@@ -24,21 +24,6 @@ link() {
   green "  linked $dst"
 }
 
-ensure_git_clone() {
-  local repo="$1" dst="$2"
-  mkdir -p "$(dirname "$dst")"
-  if [[ -d "$dst/.git" ]]; then
-    green "  already present (skipped): $dst"
-    return
-  fi
-  if ! command -v git >/dev/null 2>&1; then
-    yellow "  git not found; skipped clone for $repo"
-    return
-  fi
-  git clone "$repo" "$dst"
-  green "  cloned $dst"
-}
-
 # Append $line to $file only if $line is not already present.
 # Skips files that are already symlinks into this repo (already "included").
 append_if_missing() {
@@ -59,10 +44,7 @@ append_if_missing() {
   fi
 }
 
-# Merge agent settings from $src into $dst, preserving machine-local keys.
-# Applies hooks, permissions, and other dotfile settings from src into dst,
-# but never overwrites any key already present in dst. Safe to re-run; existing
-# local config is never clobbered.
+# Keep machine-local settings and migrate the old dotfiles hooks on upgrades.
 merge_settings_json() {
   local src="$1" dst="$2"
   mkdir -p "$(dirname "$dst")"
@@ -75,19 +57,13 @@ merge_settings_json() {
     green "  created $dst"
     return
   fi
-  local tmp skipped_keys skipped_hooks skipped_mcp
+  local tmp skipped_keys skipped_mcp
   tmp=$(mktemp)
 
   skipped_keys=$(jq -rn --slurpfile d "$dst" --slurpfile s "$src" '
     [($s[0] | keys[]) |
-      select(. != "mcpServers" and . != "hooks" and . != "permissions") |
+      select(. != "mcpServers" and . != "hooks" and . != "permissions" and . != "dotfiles-tabs") |
       select($d[0][.] != null and $d[0][.] != $s[0][.])
-    ] | join(", ")
-  ')
-
-  skipped_hooks=$(jq -rn --slurpfile d "$dst" --slurpfile s "$src" '
-    [($s[0].hooks // {}) | keys[] |
-      select(. as $k | ($d[0].hooks // {})[$k] != null and ($d[0].hooks // {})[$k] != ($s[0].hooks // {})[$k])
     ] | join(", ")
   ')
 
@@ -99,16 +75,19 @@ merge_settings_json() {
 
   # Deep-merge: for every top-level key in src, copy it into dst only if dst
   # doesn't already have it. Shared structured keys are merged below.
-  jq -s '
+  jq -L "$DOTFILES/scripts" --arg provider "$(basename "$(dirname "$src")")" -s '
+    include "agent-hooks";
     .[0] as $dst | .[1] as $src |
     reduce ($src | keys[]) as $k (
       $dst;
-      if ($k == "mcpServers" or $k == "hooks" or $k == "permissions") then . else
+      if ($k == "dotfiles-tabs") then
+        .[$k] = ((.[$k] // {}) | merge_agent_hooks("antigravity"; $src[$k]))
+      elif ($k == "mcpServers" or $k == "hooks" or $k == "permissions") then . else
         if .[$k] == null then .[$k] = $src[$k] else . end
       end
     ) |
-    if ($src.hooks // null) != null then
-      .hooks = (($dst.hooks // {}) + (($src.hooks // {}) | with_entries(select(.key as $k | ($dst.hooks // {})[$k] == null))))
+    if $src.hooks != null or ($provider == "gemini" and .hooks != null) then
+      .hooks = ((.hooks // {}) | merge_agent_hooks($provider; $src.hooks // {}))
     else . end |
     if ($src.mcpServers // null) != null then
       .mcpServers = (($dst.mcpServers // {}) + (($src.mcpServers // {}) | with_entries(select(.key as $k | ($dst.mcpServers // {})[$k] == null))))
@@ -116,45 +95,16 @@ merge_settings_json() {
     if (($src.permissions.allow // null) != null or ($dst.permissions.allow // null) != null) then
       .permissions.allow = ((($dst.permissions.allow // []) + ($src.permissions.allow // [])) | unique)
     else . end
-  ' "$dst" "$src" > "$tmp" && mv "$tmp" "$dst"
+  ' "$dst" "$src" > "$tmp" || { rm -f "$tmp"; return 1; }
+  mv "$tmp" "$dst"
 
   green "  merged $dst"
-  if [[ -n "$skipped_keys" || -n "$skipped_hooks" || -n "$skipped_mcp" ]]; then
+  if [[ -n "$skipped_keys" || -n "$skipped_mcp" ]]; then
     yellow "  WARNING: $dst has local conflicts — full dotfile install not applied"
     [[ -n "$skipped_keys" ]] && yellow "    skipped keys (local differs): $skipped_keys"
-    [[ -n "$skipped_hooks" ]] && yellow "    skipped hook events (already defined): $skipped_hooks"
     [[ -n "$skipped_mcp" ]] && yellow "    skipped MCP servers (already defined): $skipped_mcp"
     yellow "    To apply dotfile values, remove conflicting keys from $dst and re-run install"
   fi
-}
-
-# Merge hooks from $src into $dst using jq.
-# Adds hook entries for any event not already defined in $dst; skips events
-# that already exist so the user's existing hooks are never overwritten.
-merge_hooks_json() {
-  local src="$1" dst="$2"
-  mkdir -p "$(dirname "$dst")"
-  if [[ ! -f "$dst" ]]; then
-    cp "$src" "$dst"
-    green "  created $dst"
-    return
-  fi
-  local tmp added skipped
-  tmp=$(mktemp)
-  added=$(jq -rn --slurpfile d "$dst" --slurpfile s "$src" \
-    '[($s[0].hooks // {}) | keys[] | select(. as $k | ($d[0].hooks // {})[$k] == null)] | select(length > 0) | join(", ")')
-  skipped=$(jq -rn --slurpfile d "$dst" --slurpfile s "$src" \
-    '[($s[0].hooks // {}) | keys[] | select(. as $k | ($d[0].hooks // {})[$k] != null)] | select(length > 0) | join(", ")')
-  jq -s '
-    .[0] as $dst | .[1] as $src |
-    $dst | .hooks = (
-      ($dst.hooks // {}) +
-      (($src.hooks // {}) | with_entries(select(.key as $k | ($dst.hooks // {})[$k] == null)))
-    )
-  ' "$dst" "$src" > "$tmp" && mv "$tmp" "$dst"
-  [[ -n "$added" ]] && green "  added hooks: $added"
-  [[ -n "$skipped" ]] && green "  skipped (already defined): $skipped"
-  green "  merged $dst"
 }
 
 # ── guard ────────────────────────────────────────────────────────────────────
@@ -163,6 +113,30 @@ if [[ "$(uname)" != "Darwin" ]]; then
   red "This dotfiles setup is macOS-only."
   exit 1
 fi
+
+# Antigravity uses named hook groups, separate from the legacy Gemini settings.
+install_antigravity_hooks() {
+  local src="$DOTFILES/gemini/antigravity-hooks.json" dst="$HOME/.gemini/config/hooks.json"
+  if [[ ! -e "$dst" ]]; then
+    link "$src" "$dst"
+  elif [[ ! "$src" -ef "$dst" ]]; then
+    merge_settings_json "$src" "$dst"
+  fi
+}
+
+install_tab_font() {
+  local dst="$HOME/Library/Fonts/DotfilesAgentTabs.ttf"
+  mkdir -p "$HOME/Library/Fonts"
+  if ! cmp -s "$DOTFILES/ghostty/AgentTabs.ttf" "$dst"; then
+    install -m 644 "$DOTFILES/ghostty/AgentTabs.ttf" "$dst"
+    green "  installed $dst"
+  fi
+}
+
+case "${1:-}" in
+  --agent-hooks) install_antigravity_hooks; exit 0 ;;
+  --tab-font) install_tab_font; exit 0 ;;
+esac
 
 # ── dependencies ──────────────────────────────────────────────────────────────
 
@@ -200,7 +174,6 @@ brew_install eza
 brew_install zoxide
 brew_install fzf
 brew_install jq
-brew_install rtk
 brew_install zsh-autosuggestions
 brew_install_cask ghostty
 brew_install_cask hammerspoon
@@ -217,7 +190,7 @@ case "${1:-}" in
     role=leader
     ;;
   *)
-    red "Usage: ./install.sh [--leader]"
+    red "Usage: ./install.sh [--leader|--agent-hooks|--tab-font]"
     exit 1
     ;;
 esac
@@ -237,20 +210,15 @@ if [[ "$role" == leader ]]; then
   link "$DOTFILES/scripts/notify.sh"      "$HOME/.notify.sh"
   link "$DOTFILES/git/gitignore_global"   "$HOME/.config/git/ignore"
   link "$DOTFILES/claude/settings.json"   "$HOME/.claude/settings.json"
-  link "$DOTFILES/claude/CLAUDE.md"       "$HOME/.claude/CLAUDE.md"
-  link "$DOTFILES/claude/RTK.md"          "$HOME/.claude/RTK.md"
+  link "$DOTFILES/agents/AGENTS.md"       "$HOME/.claude/CLAUDE.md"
   link "$DOTFILES/claude/skills"          "$HOME/.claude/skills"
   link "$DOTFILES/codex/hooks.json"       "$HOME/.codex/hooks.json"
   link "$DOTFILES/codex/config.toml"      "$HOME/.codex/config.toml"
-  link "$DOTFILES/codex/AGENTS.md"        "$HOME/.codex/AGENTS.md"
-  link "$DOTFILES/codex/RTK.md"           "$HOME/.codex/RTK.md"
+  link "$DOTFILES/agents/AGENTS.md"       "$HOME/.codex/AGENTS.md"
   link "$DOTFILES/codex/rules"            "$HOME/.codex/rules"
-  link "$DOTFILES/codex/AGENTS.md"        "$HOME/AGENTS.md"
+  link "$DOTFILES/agents/AGENTS.md"       "$HOME/AGENTS.md"
   link "$DOTFILES/gemini/settings.json"   "$HOME/.gemini/settings.json"
-  link "$DOTFILES/gemini/GEMINI.md"       "$HOME/.gemini/GEMINI.md"
-  link "$DOTFILES/gemini/RTK.md"          "$HOME/.gemini/RTK.md"
-  link "$DOTFILES/gemini/hooks"           "$HOME/.gemini/hooks"
-  link "$DOTFILES/gemini/policies"        "$HOME/.gemini/policies"
+  link "$DOTFILES/agents/AGENTS.md"       "$HOME/.gemini/GEMINI.md"
   link "$DOTFILES/zsh/p10k.zsh"           "$HOME/.p10k.zsh"
   chmod +x "$DOTFILES/scripts/notify.sh"
 
@@ -270,21 +238,19 @@ else
   link "$DOTFILES/zsh/p10k.zsh"           "$HOME/.p10k.zsh"
   chmod +x "$DOTFILES/scripts/notify.sh"
   merge_settings_json "$DOTFILES/claude/settings.json"   "$HOME/.claude/settings.json"
-  link "$DOTFILES/claude/CLAUDE.md"       "$HOME/.claude/CLAUDE.md"
-  link "$DOTFILES/claude/RTK.md"          "$HOME/.claude/RTK.md"
-  merge_hooks_json "$DOTFILES/codex/hooks.json"     "$HOME/.codex/hooks.json"
-  link "$DOTFILES/codex/AGENTS.md"        "$HOME/.codex/AGENTS.md"
-  link "$DOTFILES/codex/RTK.md"           "$HOME/.codex/RTK.md"
-  link "$DOTFILES/codex/AGENTS.md"        "$HOME/AGENTS.md"
+  link "$DOTFILES/agents/AGENTS.md"       "$HOME/.claude/CLAUDE.md"
+  merge_settings_json "$DOTFILES/codex/hooks.json"       "$HOME/.codex/hooks.json"
+  link "$DOTFILES/agents/AGENTS.md"       "$HOME/.codex/AGENTS.md"
+  link "$DOTFILES/agents/AGENTS.md"       "$HOME/AGENTS.md"
   merge_settings_json "$DOTFILES/gemini/settings.json"   "$HOME/.gemini/settings.json"
-  link "$DOTFILES/gemini/GEMINI.md"       "$HOME/.gemini/GEMINI.md"
-  link "$DOTFILES/gemini/RTK.md"          "$HOME/.gemini/RTK.md"
-  link "$DOTFILES/gemini/hooks"           "$HOME/.gemini/hooks"
-  link "$DOTFILES/gemini/policies"        "$HOME/.gemini/policies"
+  link "$DOTFILES/agents/AGENTS.md"       "$HOME/.gemini/GEMINI.md"
   # config.toml has machine-specific paths (MCP servers, project trust levels) — skip on follower
 fi
 
-ensure_git_clone "https://github.com/tmux-plugins/tpm" "$HOME/.tmux/plugins/tpm"
+install_antigravity_hooks
+install_tab_font
+# Hide "Last login" above the restore picker.
+[[ -e "$HOME/.hushlogin" ]] || { touch "$HOME/.hushlogin"; green "  created ~/.hushlogin"; }
 
 # Write the resolved dotfiles path so tmux helpers can locate scripts at
 # runtime regardless of where the repo was cloned.
@@ -307,14 +273,7 @@ else
   echo "Done. To get future updates: git pull && ./install.sh"
   echo
 fi
-# ── tmux plugins ──────────────────────────────────────────────────────────────
-
-echo "Installing tmux plugins..."
-if [[ -x "$HOME/.tmux/plugins/tpm/bin/install_plugins" ]]; then
-  "$HOME/.tmux/plugins/tpm/bin/install_plugins" >/dev/null 2>&1 && green "  tmux plugins installed"
-else
-  yellow "  TPM not found; skipped plugin install"
-fi
+# ── tmux ──────────────────────────────────────────────────────────────────────
 
 if tmux list-sessions >/dev/null 2>&1; then
   tmux source ~/.tmux.conf 2>&1 && green "  tmux config reloaded"
@@ -351,11 +310,10 @@ echo
 
 # ── Hammerspoon permissions ───────────────────────────────────────────────────
 
+# Hammerspoon writes its own Accessibility state when its config loads. The
+# privacy database itself can't be read without Full Disk Access.
 _hs_has_accessibility() {
-  local tcc_db="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
-  sqlite3 "$tcc_db" \
-    "SELECT allowed FROM access WHERE service='kTCCServiceAccessibility' AND client='org.hammerspoon.Hammerspoon';" \
-    2>/dev/null | grep -q '^1$'
+  [[ "$(cat "$HOME/.local/state/dotfiles/hammerspoon-accessibility" 2>/dev/null)" == true ]]
 }
 if _hs_has_accessibility; then
   yellow "  Hammerspoon Accessibility already enabled — skipping System Settings."
@@ -372,4 +330,4 @@ echo
 echo "One last step:"
 echo "  • Start a new shell (or open Ghostty) to apply zsh changes."
 echo
-echo "After reboot, reopening Ghostty will auto-attach tmux and restore your last saved layout."
+echo "After reboot, reopening Ghostty will auto-attach tmux and offer to reopen your last saved tabs."

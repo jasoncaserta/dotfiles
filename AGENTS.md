@@ -1,37 +1,24 @@
-# dotfiles Codex Rules
+# dotfiles rules
 
-## p10k.zsh Edits
+## Installing
 
-`zsh/p10k.zsh` is large. Do not read the full file unless the task requires understanding the whole file.
+`install.sh` manages every symlink. To add a dotfile, add its link to `install.sh` and run it; don't also `ln -sf` by hand. This Mac is the leader: run `./install.sh --leader`. Without the flag it runs follower mode, which appends includes instead of linking.
 
-1. Find the relevant section first with `rg -n "<segment_name|POWERLEVEL9K_>" zsh/p10k.zsh | head -20`.
-2. Read only the relevant range with `sed -n`.
-3. Make all planned changes in one edit pass.
-4. Verify by re-reading only the changed lines.
+`Cmd+Shift+,` reloads Ghostty's config, but font changes (such as `ghostty/AgentTabs.ttf`) only load after quitting Ghostty with `Cmd+Q`.
 
-## tmux / zsh Debugging
+## Checking changes
 
-Use the diagnostic script before manually repeating tmux and shell checks:
+- Run `bash scripts/tmux-check.sh` first when debugging tmux or zsh. It checks the server, hooks, saved tabs and shell syntax in one pass.
+- Syntax-check zsh files with `zsh -n <file>`. Don't source them to test.
+- `zsh/p10k.zsh` is 95 KB. Search for the segment (`POWERLEVEL9K_<SEGMENT>_*`) and read only that range.
 
-```bash
-bash /Users/jasoncaserta/Projects/dotfiles/scripts/tmux-check.sh
-```
+## Agent tabs
 
-This replaces repeated ad hoc runs of `tmux source-file`, `tmux show-hooks`, `zsh -n`, and resurrection-file inspections. Only dig deeper into individual files when the diagnostic output points to a specific issue.
-
-For shell syntax checks, `zsh -n <file>` is sufficient; do not source the file just to check syntax.
-
-## Search Hygiene
-
-Use `rg -l` before dumping matches, cap broad searches with `-m 20` or `head`, and avoid searching dependency folders, generated files, session histories, or home-directory trees unless the task explicitly requires it.
-
-## Install / Symlink Changes
-
-`install.sh` manages symlinks. When adding a new dotfile:
-
-1. Add the symlink entry to `install.sh`.
-2. Run `./install.sh` once to apply it.
-3. Do not both manually `ln -sf` and edit `install.sh`; use one path.
+- `scripts/agent-tab.py` turns each CLI's hooks into tab state; `scripts/tabs.py` saves and restores tabs by conversation ID.
+- While tabs spin, the spinner keeps a tmux control-mode client attached. Anything that picks a client (focus checks, `list-clients`, Hammerspoon) must skip it with `-f '#{!=:#{client_control_mode},1}'`.
+- Run `bash scripts/test-tabs.sh` after changing save, restore or reopen. It uses fake CLIs on isolated tmux servers, so it costs no usage.
+- For anything else, test on a separate server (`tmux -L test -f tmux/tmux.conf`) with `XDG_STATE_HOME` pointed at a scratch folder, so the real saved tabs and sessions aren't touched.
+- Test resumes with throwaway conversations, never ones open in real tabs: two CLIs writing to one conversation's history can corrupt it.
 
 ## BIGFOOT mic helper (macos/bigfoot-thru/)
 

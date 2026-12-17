@@ -77,7 +77,8 @@ end
 
 local function updateActiveWinKey()
     -- Get all client names sorted by most-recently-active first.
-    local out, _ = hs.execute(tmuxBin .. " list-clients -F '#{client_activity} #{client_name}' 2>/dev/null | sort -rn")
+    -- Skip control-mode clients: the tab spinner keeps one attached.
+    local out, _ = hs.execute(tmuxBin .. " list-clients -f '#{!=:#{client_control_mode},1}' -F '#{client_activity} #{client_name}' 2>/dev/null | sort -rn")
     if not out or out:gsub("%s+", "") == "" then return end
     local clients = {}
     for line in out:gmatch("[^\n]+") do
@@ -139,7 +140,7 @@ end
 -- update tmux client_activity).
 function dismissVisiblePending()
     if not hasPendingNotifications() then return end
-    local out, _ = hs.execute(tmuxBin .. " list-clients -F '#{client_name}' 2>/dev/null")
+    local out, _ = hs.execute(tmuxBin .. " list-clients -f '#{!=:#{client_control_mode},1}' -F '#{client_name}' 2>/dev/null")
     if not out then return end
     for client in out:gmatch("[^\n]+") do
         client = shellSanitize(client:gsub("%s+$", ""))
@@ -215,7 +216,7 @@ function showNotify(title, message, windowId, sticky)
         if windowId and windowId ~= "" then
             local safeWindowId = shellSanitize(windowId)
             local safeWinKey = shellSanitize(winKey)
-            local client, _ = hs.execute(tmuxBin .. " list-clients -F '#{client_activity} #{client_name}' | sort -rn | head -1 | awk '{print $2}'")
+            local client, _ = hs.execute(tmuxBin .. " list-clients -f '#{!=:#{client_control_mode},1}' -F '#{client_activity} #{client_name}' | sort -rn | head -1 | awk '{print $2}'")
             client = shellSanitize(client:gsub("%s+$", ""))
             if client ~= "" then
                 hs.execute(tmuxBin .. " switch-client -c '" .. client .. "' -t '" .. safeWindowId .. "' 2>/dev/null")
@@ -270,3 +271,12 @@ end)
 urlEvent.bind("dismissallnotify", function()
     dismissAllNotify()
 end)
+
+-- install.sh can't read macOS's privacy database, so report Accessibility here.
+do
+    local dir = os.getenv("HOME") .. "/.local/state/dotfiles"
+    hs.fs.mkdir(os.getenv("HOME") .. "/.local/state")
+    hs.fs.mkdir(dir)
+    local f = io.open(dir .. "/hammerspoon-accessibility", "w")
+    if f then f:write(tostring(hs.accessibilityState())); f:close() end
+end

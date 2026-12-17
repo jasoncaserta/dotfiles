@@ -1,7 +1,15 @@
-# Powerlevel10k instant prompt redirects stdio during startup. Disable it for
-# the first Ghostty shell so tmux restore/attach runs with a normal terminal.
-if [[ -z "${TMUX:-}" && "${TERM_PROGRAM:-}" = "ghostty" && -z "${NO_AUTO_TMUX:-}" ]]; then
-  typeset -g POWERLEVEL9K_INSTANT_PROMPT=off
+# Powerlevel10k instant prompt is off. It can't show git status, so a new tab
+# drew the prompt without the branch, then again with it ~0.1 s later. Off,
+# the first prompt waits for git (POWERLEVEL9K_VCS_MAX_SYNC_LATENCY_SECONDS)
+# and appears once, complete, at about the same moment. Off also lets the
+# first Ghostty shell run tmux restore/attach with a normal terminal.
+typeset -g POWERLEVEL9K_INSTANT_PROMPT=off
+
+# A restored shell tab: print what it showed before (scripts/tabs.py). This
+# runs before instant prompt, which must not see console output.
+if [[ -n "${DOTFILES_SCREEN:-}" ]]; then
+  [[ -f "$DOTFILES_SCREEN" ]] && { cat "$DOTFILES_SCREEN"; rm -f "$DOTFILES_SCREEN"; }
+  unset DOTFILES_SCREEN
 fi
 
 # Enable Powerlevel10k instant prompt. Should stay close to the top of ~/.zshrc.
@@ -18,17 +26,32 @@ fi
 
 # Command-finish alerts for long-running commands.
 autoload -Uz add-zsh-hook
-typeset -g _terminal_alert_started_at=0
+typeset -g _terminal_alert_started_at=-1  # -1: no command; SECONDS is 0 in a new shell
 typeset -g _terminal_alert_command=''
 typeset -g TERMINAL_ALERT_MIN_SECONDS=${TERMINAL_ALERT_MIN_SECONDS:-3}
+
+# Full-screen and interactive programs: you're watching them, so they're not
+# "working" and quitting them needs no alert. Agents set their own tab state.
+typeset -ga _terminal_alert_skip=(claude codex agy gemini vim nvim vi less more man ssh
+  htop top btop tmux fzf watch tig lazygit python python3 node irb psql sqlite3)
+typeset -g _terminal_alert_status=0
+
+_terminal_alert_status_precmd() { _terminal_alert_status=$? }
 
 _terminal_alert_preexec() {
   _terminal_alert_started_at=$SECONDS
   _terminal_alert_command=$1
 }
 
+# The command's program, skipping sudo, env and variable assignments.
+_terminal_alert_program() {
+  local -a words=(${(z)1})
+  while [[ "${words[1]}" == (sudo|env|command|noglob|nocorrect|time|*=*) ]]; do shift words; done
+  print -r -- "${words[1]:t}"
+}
+
 _terminal_alert_precmd() {
-  if (( _terminal_alert_started_at == 0 )); then
+  if (( _terminal_alert_started_at < 0 )); then
     return 0
   fi
 
@@ -37,24 +60,64 @@ _terminal_alert_precmd() {
   local notify_message=${command_text[1,60]:-"Command complete"}
   local tmux_window_id=''
 
-  _terminal_alert_started_at=0
+  _terminal_alert_started_at=-1
   _terminal_alert_command=''
 
   (( runtime >= TERMINAL_ALERT_MIN_SECONDS )) || return 0
+  # Ctrl+C (130) means you stopped it yourself.
+  (( _terminal_alert_status != 130 )) || return 0
+  (( ${_terminal_alert_skip[(Ie)$(_terminal_alert_program "$command_text")]} )) && return 0
 
   if [[ -n "${TMUX_PANE:-}" ]] && command -v tmux >/dev/null 2>&1; then
     tmux_window_id=$(tmux display-message -p -t "${TMUX_PANE}" '#{window_id}' 2>/dev/null || printf '')
     notify_message=$(tmux display-message -p -t "${TMUX_PANE}" '#{window_name}' 2>/dev/null || printf '%s' "$notify_message")
   fi
 
-  ("$HOME/.notify.sh" "$notify_message" "done!" "$tmux_window_id") >/dev/null 2>&1 &!
+  # The tab shows ✓ itself (_shell_tab_precmd), so skip notify.sh's !.
+  (DOTFILES_TAB_STATE=1 "$HOME/.notify.sh" "$notify_message" "done!" "$tmux_window_id") >/dev/null 2>&1 &!
+}
+
+# A shell command running over a second spins the tab like an agent, and
+# one that finishes while you're on another tab leaves ✓.
+typeset -g _shell_tab_token=''
+_shell_tab_preexec() {
+  [[ -n "${TMUX_PANE:-}" ]] || return 0
+  (( ${_terminal_alert_skip[(Ie)$(_terminal_alert_program "$1")]} )) && return 0
+  _shell_tab_token="$$.$EPOCHREALTIME"
+  local pane="$TMUX_PANE" token="$_shell_tab_token"
+  tmux set -pq -t "$pane" @shell_busy "$token" 2>/dev/null
+  {
+    sleep 1
+    [[ "$(tmux display -p -t "$pane" '#{@shell_busy}|#{@agent_cli}' 2>/dev/null)" == "$token|" ]] || exit 0
+    tmux set -wq -t "$pane" @agent_state running \; set -wq -t "$pane" @agent_name Shell \; \
+      set -wq -t "$pane" @agent_pane "$pane" \; set -wq -t "$pane" @agent_since "${EPOCHSECONDS:-0}" \; \
+      run-shell -b 'python3 "$DOTFILES_DIR/scripts/agent-tab.py" spin' 2>/dev/null
+  } >/dev/null 2>&1 &!
+}
+_shell_tab_precmd() {
+  [[ -n "${TMUX_PANE:-}" && -n "$_shell_tab_token" ]] || return 0
+  _shell_tab_token=''
+  local info
+  info=$(tmux display -p -t "$TMUX_PANE" '#{@agent_name}|#{window_id}' \; set -puq -t "$TMUX_PANE" @shell_busy 2>/dev/null)
+  [[ "${info%%|*}" == Shell ]] || return 0
+  local win="${info#*|}" state=idle
+  if (( SECONDS - _terminal_alert_started_at >= TERMINAL_ALERT_MIN_SECONDS && _terminal_alert_status != 130 )) && \
+      ! tmux list-clients -f '#{!=:#{client_control_mode},1}' -F '#{pane_id} #{client_flags}' 2>/dev/null | grep -q "^$TMUX_PANE .*focused"; then
+    state=done
+  fi
+  if [[ "$state" == done ]]; then
+    tmux set -wq -t "$win" @agent_state done
+  else
+    tmux set -wuq -t "$win" @agent_state \; set -wuq -t "$win" @agent_name \; set -wuq -t "$win" @agent_pane
+  fi
 }
 
 _tmux_rename_preexec() {
   if [[ -n "${TMUX_PANE:-}" ]] && command -v tmux >/dev/null 2>&1; then
     local full_cmd="$1"
     local current_name cmd new_name
-    local stripped_cmd="$full_cmd"
+    # Restore commands start with a space to stay out of history.
+    local stripped_cmd="${full_cmd#"${full_cmd%%[! ]*}"}"
     local prefix_token=''
     local preserve_restore_name=0
 
@@ -62,7 +125,6 @@ _tmux_rename_preexec() {
 
     while [[ "$stripped_cmd" == [A-Za-z_][A-Za-z0-9_]*=* ]]; do
       prefix_token="${stripped_cmd%% *}"
-      [[ "$prefix_token" == TMUX_RESTORE_KEEP_NAME=* ]] && preserve_restore_name=1
       [[ "$prefix_token" == DOTFILES_RESTORE=* ]] && preserve_restore_name=1
       [[ "$stripped_cmd" == *" "* ]] || break
       stripped_cmd="${stripped_cmd#* }"
@@ -78,6 +140,14 @@ _tmux_rename_preexec() {
     cmd="${stripped_cmd%% *}"
     new_name="${cmd:t}"
     [[ -n "$new_name" ]] || return
+    case "$new_name" in
+      claude|codex|gemini|agy)
+        case "$current_name" in
+          ''|zsh|bash|claude|codex|gemini|agy) ;;
+          *) return ;;
+        esac
+        ;;
+    esac
 
     tmux rename-window -t "${TMUX_PANE}" "$new_name" 2>/dev/null
   fi
@@ -95,7 +165,7 @@ _tmux_rename_precmd() {
 _tmux_should_preserve_custom_name() {
   local current_name=''
   [[ -n "${TMUX_PANE:-}" ]] && command -v tmux >/dev/null 2>&1 || return 1
-  [[ -n "${TMUX_RESTORE_KEEP_NAME:-}${DOTFILES_RESTORE:-}" ]] || \
+  [[ -n "${DOTFILES_RESTORE:-}" ]] || \
     [[ "$(tmux show-window-options -v -t "${TMUX_PANE}" @dotfiles_restore_keep_name 2>/dev/null || printf '')" == "1" ]] || \
     return 1
   current_name=$(tmux display-message -p -t "${TMUX_PANE}" '#{window_name}' 2>/dev/null || printf '')
@@ -107,51 +177,6 @@ _tmux_should_preserve_custom_name() {
   return 0
 }
 
-_tmux_restore_banner() {
-  printf '\033[0m\033[1;38;5;34m%s\033[0m\n' '──────────────── Restored pane output above; new session starts below ────────────────'
-}
-
-_tmux_restore_debug_log() {
-  {
-    printf '%s\tpane=%s\tpwd=%s\t%s\n' \
-      "$(date '+%Y-%m-%d %H:%M:%S')" \
-      "${TMUX_PANE:-}" \
-      "$PWD" \
-      "$*"
-  } >> /tmp/tmux-restore-debug.log 2>/dev/null || true
-}
-
-_tmux_prepare_restore_agent_launch() {
-  local wait_for_client="${1:-0}"
-  local print_banner_only="${2:-0}"
-  local _sess=''
-  local _waited=0
-
-  [[ -n "${TMUX_RESTORE_KEEP_NAME:-}" ]] || return 0
-
-  if (( print_banner_only )); then
-    printf '\n'
-    _tmux_restore_banner
-    printf '\n'
-  else
-    printf '\n'
-    # Clear only the visible viewport so restored output remains available in
-    # tmux history while the fresh agent session starts beneath a restore banner.
-    printf '\033[0m\033[39m\033[49m\033[2J\033[H'
-    _tmux_restore_banner
-    printf '\n'
-  fi
-
-  if (( wait_for_client )) && [[ -n "${TMUX_PANE:-}" ]] && command -v tmux >/dev/null 2>&1; then
-    _sess=$(tmux display-message -p '#{session_name}' 2>/dev/null || printf 'main')
-    until tmux list-clients -t "$_sess" 2>/dev/null | grep -q .; do
-      sleep 0.1
-      _waited=$(( _waited + 1 ))
-      (( _waited >= 100 )) && break
-    done
-  fi
-}
-
 _tmux_clear_attention_preexec() {
   [[ -n "${TMUX_PANE:-}" ]] && command -v tmux >/dev/null 2>&1 || return 0
   tmux set-option -wu -t "${TMUX_PANE}" @needs_attention 2>/dev/null || true
@@ -159,78 +184,151 @@ _tmux_clear_attention_preexec() {
 }
 
 add-zsh-hook preexec _terminal_alert_preexec
+add-zsh-hook preexec _shell_tab_preexec
 add-zsh-hook preexec _tmux_rename_preexec
 add-zsh-hook preexec _tmux_clear_attention_preexec
+add-zsh-hook precmd _shell_tab_precmd  # Before _terminal_alert_precmd resets the start time.
+# First of all precmd hooks, so it still sees the command's exit status.
+precmd_functions=(_terminal_alert_status_precmd ${precmd_functions:#_terminal_alert_status_precmd})
 add-zsh-hook precmd _terminal_alert_precmd
 add-zsh-hook precmd _tmux_rename_precmd
 
+# Tab state is saved on change. tabs.py coalesces bursts and never blocks.
+_tabs_save() {
+  [[ -n "${TMUX:-}" ]] || return 0
+  python3 "$(cat "$HOME/.config/dotfiles/path" 2>/dev/null)/scripts/tabs.py" save >/dev/null 2>&1 &!
+}
+add-zsh-hook chpwd _tabs_save
+# Save each prompt too, so a shell tab's output is current when it's
+# restored. Record where this prompt starts, so the copy ends above it.
+_tabs_save_prompt() {
+  [[ -n "${TMUX_PANE:-}" ]] || return 0
+  tmux set -pqF -t "$TMUX_PANE" @prompt_row '#{e|+:#{history_size},#{cursor_y}}' 2>/dev/null
+  _tabs_save
+}
+add-zsh-hook precmd _tabs_save_prompt
+
+_tmux_run_agent() {
+  local agent="$1" win
+  shift
+  # A CLI this one starts (its tools, its shell commands) must not report
+  # into this tab. The wrappers read this to tell they are nested.
+  local -x DOTFILES_AGENT_PANE="${TMUX_PANE:-}"
+  # The agent reports its own turns. Exiting the CLI isn't a completed task.
+  _terminal_alert_started_at=-1
+  # A restore types its command into the new shell. Clear it and the
+  # scrollback so the tab opens straight into the conversation.
+  if [[ -n "${DOTFILES_RESTORE:-}" ]]; then
+    printf '\e[H\e[2J\e[3J'
+    [[ "$DOTFILES_RESTORE" == 1 ]] && \
+      print -P '%F{yellow}No conversation ID was saved for this tab. Starting a fresh chat.%f'
+  fi
+  if [[ -n "${TMUX_PANE:-}" ]]; then
+    win=$(tmux display-message -p -t "$TMUX_PANE" '#{window_id}' 2>/dev/null)
+    if [[ -n "$win" ]]; then
+      local provider="$agent" session='' i
+      [[ "$provider" == gemini ]] && provider=agy
+      # Codex and Antigravity fire no session hook until the first prompt.
+      # Take the ID from a resume command so the tab is saved and named now.
+      for (( i = 1; i < $#; i++ )); do
+        case "${argv[i]}" in
+          resume|--resume|-r|--conversation) session="${argv[i+1]}"; break ;;
+        esac
+      done
+      [[ "$session" =~ '^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$' ]] || session=''
+      tmux set -wq -t "$win" @agent_state idle \; set -pq -t "$TMUX_PANE" @agent_cli "$provider" \; \
+        set -pq -t "$TMUX_PANE" @agent_session "$session"
+      _tabs_save
+      if [[ -n "$session" && -z "${DOTFILES_RESTORE:-}" ]]; then
+        local label=${${${provider/claude/Claude}/codex/Codex}/agy/Antigravity}
+        python3 "$(cat "$HOME/.config/dotfiles/path" 2>/dev/null)/scripts/agent-tab.py" name "$label" "$session" \
+          >/dev/null 2>&1 &!
+      fi
+    fi
+  fi
+  {
+    command "$agent" "$@"
+  } always {
+    if [[ -n "$win" ]]; then
+      tmux set -wuq -t "$win" @dotfiles_restore_keep_name \; \
+        set -wuq -t "$win" @agent_state \; set -wuq -t "$win" @agent_name \; \
+        set -wuq -t "$win" @agent_pane \; set -wuq -t "$win" @agent_probe \; set -wuq -t "$win" @agent_since \; \
+        set -puq -t "$TMUX_PANE" @agent_cli \; set -puq -t "$TMUX_PANE" @agent_session 2>/dev/null
+      # Record the exit now, so Cmd+Shift+T keeps the order of quick closes.
+      python3 "$(cat "$HOME/.config/dotfiles/path" 2>/dev/null)/scripts/tabs.py" closed >/dev/null 2>&1 &!
+      open -g "hammerspoon://dismissNotify?winKey=${win}&force=1" >/dev/null 2>&1 &!
+    fi
+  }
+}
+
+# Agents' own shells (Claude's shell snapshot) keep these wrappers but drop
+# _-prefixed helpers. There, and inside another agent in the same pane, run the
+# CLI plainly and keep it out of the tab.
 claude() {
-  local pane="$TMUX_PANE"
-  if [[ -n "$pane" ]] && command -v tmux >/dev/null 2>&1 && [[ -z "${DOTFILES_RESTORE:-}" ]] && ! _tmux_should_preserve_custom_name; then
-    tmux rename-window -t "$pane" "claude" 2>/dev/null
+  if (( ! $+functions[_tmux_run_agent] )) || [[ "${DOTFILES_AGENT_PANE:-}" == "${TMUX_PANE:-x}" ]]; then
+    TMUX_PANE= DOTFILES_NO_TAB=1 command claude "$@"; return
   fi
-  if [[ -n "${DOTFILES_RESTORE:-}" ]]; then
-    _tmux_prepare_restore_agent_launch 1 1
-  fi
-  command claude "$@"
+  _tmux_run_agent claude "$@"
 }
-
 codex() {
-  local pane="$TMUX_PANE"
-  if [[ -n "$pane" ]] && command -v tmux >/dev/null 2>&1 && [[ -z "${DOTFILES_RESTORE:-}" ]] && ! _tmux_should_preserve_custom_name; then
-    tmux rename-window -t "$pane" "codex" 2>/dev/null
+  if (( ! $+functions[_tmux_run_agent] )) || [[ "${DOTFILES_AGENT_PANE:-}" == "${TMUX_PANE:-x}" ]]; then
+    TMUX_PANE= DOTFILES_NO_TAB=1 command codex "$@"; return
   fi
-  _tmux_prepare_restore_agent_launch 1
-  command codex -c features.hooks=true "$@"
+  # A shared server can inherit TMUX_PANE from a different Codex tab.
+  # Only local, pane-owned sessions can safely publish status to tmux.
+  local arg
+  local -x DOTFILES_CODEX_PANE=''
+  if [[ -n "${TMUX_PANE:-}" ]]; then
+    for arg in "$@"; do
+      case "$arg" in
+        --) break ;;
+        agents|remote-control|app-server|--remote|--remote=*|--cloud)
+          command codex "$@"
+          return $?
+          ;;
+      esac
+    done
+    DOTFILES_CODEX_PANE="$TMUX_PANE"
+    (( ${argv[(I)--no-daemon]} )) || set -- --no-daemon "$@"
+  fi
+  _tmux_run_agent codex -c features.hooks=true "$@"
 }
-
+agy() {
+  if (( ! $+functions[_tmux_run_agent] )) || [[ "${DOTFILES_AGENT_PANE:-}" == "${TMUX_PANE:-x}" ]]; then
+    TMUX_PANE= DOTFILES_NO_TAB=1 command agy "$@"; return
+  fi
+  _tmux_run_agent agy "$@"
+}
 gemini() {
-  local pane="$TMUX_PANE"
-  if [[ -n "$pane" ]] && command -v tmux >/dev/null 2>&1 && [[ -z "${DOTFILES_RESTORE:-}" ]] && ! _tmux_should_preserve_custom_name; then
-    tmux rename-window -t "$pane" "gemini" 2>/dev/null
+  if (( ! $+functions[_tmux_run_agent] )) || [[ "${DOTFILES_AGENT_PANE:-}" == "${TMUX_PANE:-x}" ]]; then
+    TMUX_PANE= DOTFILES_NO_TAB=1 command gemini "$@"; return
   fi
-  if [[ -n "${DOTFILES_RESTORE:-}" ]]; then
-    _tmux_prepare_restore_agent_launch 1 1
-  fi
-  command gemini "$@"
+  _tmux_run_agent gemini "$@"
 }
 
 _prompt_tmux_restore_picker() {
   setopt local_options no_monitor
-  local resurrect_dir="$HOME/.tmux/resurrect"
+  local tabs_py="$1"
 
   # Bail early if another terminal already started the session
   tmux has-session -t main 2>/dev/null && return 1
   command -v fzf >/dev/null 2>&1 || return 1
 
-  # Source _file_age_str from the shared helpers file
-  source "${${(%):-%x}:A:h:h}/scripts/_tmux-save-common.sh"
-
-  local -a entries=()
-  local line
-  while IFS= read -r line; do
-    [[ -n "$line" && -f "$resurrect_dir/$line" ]] && \
-      entries+=("auto  $(_file_age_str "$resurrect_dir/$line")"$'\t'"$line")
-  done < <(cat "$resurrect_dir/last-auto-list" 2>/dev/null)
-  while IFS= read -r line; do
-    [[ -n "$line" && -f "$resurrect_dir/$line" ]] && \
-      entries+=("manual  $(_file_age_str "$resurrect_dir/$line")"$'\t'"$line")
-  done < <(cat "$resurrect_dir/last-manual-list" 2>/dev/null)
-
-  # Always include the most recent save (last symlink) at the top if not already listed.
-  # Handles the race where kill-server happened before _update_save_list could write the entry.
-  local _last_target
-  _last_target="$(readlink "$resurrect_dir/last" 2>/dev/null || printf '')"
-  if [[ -n "$_last_target" && -f "$resurrect_dir/$_last_target" ]]; then
-    local _already_in=0 _e
-    for _e in "${entries[@]}"; do
-      [[ "${_e##*$'\t'}" == "$_last_target" ]] && { _already_in=1; break; }
-    done
-    (( _already_in )) || entries=("latest  $(_file_age_str "$resurrect_dir/$_last_target")"$'\t'"$_last_target" "${entries[@]}")
-  fi
-
+  local -a entries
+  entries=("${(@f)$(python3 "$tabs_py" list 2>/dev/null)}")
+  entries=(${entries:#})
   (( ${#entries[@]} == 0 )) && return 1
-  entries+=("new session"$'\t')
+  # Esc starts a new session, so only the saves are listed. With one save
+  # it's a yes or no.
+  local prompt='Restore which tabs? > ' header='enter restore · esc new session'
+  (( ${#entries[@]} == 1 )) && prompt='Restore these tabs? > ' header='enter yes · esc no, new session'
+
+  # Tall enough for the longest save's tab list in the preview.
+  local entry rows=${#entries[@]} n
+  for entry in "${entries[@]}"; do
+    n=$(python3 "$tabs_py" preview "${entry#*$'\t'}" 2>/dev/null | wc -l)
+    (( n > rows )) && rows=$n
+  done
 
   local selected
   local fzf_sock="${TMPDIR:-/tmp}/tmux-restore-picker.$$.$RANDOM.sock"
@@ -246,13 +344,16 @@ _prompt_tmux_restore_picker() {
   watcher_pid=$!
 
   selected=$(printf '%s\n' "${entries[@]}" | fzf \
-    --prompt='Restore tmux? > ' \
-    --header='Claude restore note: resizing the window (including opening quick terminal) will hide restored output when claude redraws' \
-    --height=~$(( ${#entries[@]} + 3 )) \
+    --prompt="$prompt" \
+    --header="$header" \
+    --height=$(( rows + 4 )) \
     --layout=reverse \
     --delimiter=$'\t' \
     --with-nth=1 \
     --no-sort \
+    --no-info \
+    --preview="python3 ${(q)tabs_py} preview {2}" \
+    --preview-window='right,60%,border-left' \
     --listen="$fzf_sock" \
     2>/dev/null)
   local fzf_status=$?
@@ -261,48 +362,8 @@ _prompt_tmux_restore_picker() {
   rm -f "$fzf_sock"
   (( fzf_status == 0 )) || return 1
 
-  local file
-  file=$(printf '%s' "$selected" | cut -d$'\t' -f2)
-  [[ -z "$file" ]] && return 1  # "new session" selected
-
-  TMUX_RESTORE_FILE="$resurrect_dir/$file"
-  return 0
-}
-
-_run_with_spinner() {
-  local message="$1"
-  shift
-
-  # Write directly to /dev/tty so output is visible even when p10k instant
-  # prompt has stdout redirected during zshrc initialisation.
-  local _tty
-  _tty=$(tty 2>/dev/null) || _tty=/dev/tty
-
-  setopt local_options no_monitor  # suppress job-control notifications for the spinner
-  local spinner_pid=''
-  (
-    local frames=('⣾' '⣽' '⣻' '⢿' '⡿' '⣟' '⣯' '⣷')
-    local i=1
-    while true; do
-      printf '\r%s  %s' "${frames[i]}" "$message" >> "$_tty" 2>/dev/null || break
-      i=$(( (i % ${#frames[@]}) + 1 ))
-      sleep 0.1
-    done
-  ) &
-  spinner_pid=$!
-
-  "$@"
-  local cmd_status=$?
-
-  kill "$spinner_pid" 2>/dev/null || true
-  wait "$spinner_pid" 2>/dev/null || true
-  printf '\r%*s\r' "$(( ${#message} + 3 ))" '' >> "$_tty" 2>/dev/null || true
-
-  if (( cmd_status != 0 )); then
-    printf 'error: %s failed (exit %d)\n' "$message" "$cmd_status" >&2
-  fi
-
-  return "$cmd_status"
+  TMUX_RESTORE_FILE="${selected#*$'\t'}"
+  [[ -n "$TMUX_RESTORE_FILE" ]]
 }
 
 jason() {
@@ -317,6 +378,7 @@ Ghostty
   Ctrl+Shift+Tab   Previous tmux tab
   Cmd+T            New tmux tab
   Cmd+W            Close tmux tab
+  Cmd+Shift+T      Reopen the last closed conversation
   Cmd+Enter        Toggle fullscreen
   Cmd+Shift+Enter  Zoom current split
   Cmd+D            New split right
@@ -331,8 +393,7 @@ tmux (prefix Ctrl-A)
   prefix -         Split vertical
   prefix h/j/k/l   Navigate panes
   prefix r         Reload tmux config
-  prefix Ctrl-s    Save tmux snapshot
-  prefix Ctrl-r    Restore tmux snapshot
+  prefix Ctrl-r    Reopen tabs from the last save
   M-Left           Previous tab
   M-Right          Next tab
   Middle-click     Kill clicked tab
@@ -425,37 +486,17 @@ if command -v tmux >/dev/null 2>&1; then
         # auto-started tmux sessions land in the same place.
         _TMUX_DEFAULT_DIR="$HOME/Projects"
         if ! tmux list-sessions >/dev/null 2>&1; then
-          local TMUX_RESTORE_FILE=''
-          local should_restore=0
-
-          if _prompt_tmux_restore_picker; then
-            should_restore=1
-          fi
-
-          local _DOTFILES_DIR
+          local TMUX_RESTORE_FILE='' _DOTFILES_DIR
           _DOTFILES_DIR="$(cat ~/.config/dotfiles/path 2>/dev/null)"
-          if (( should_restore )) && [ -x "$_DOTFILES_DIR/scripts/tmux-restore.sh" ] && [ -n "$TMUX_RESTORE_FILE" ]; then
-            _run_with_spinner "Restoring tmux snapshot..." \
-              zsh -c '"$1" "$2" </dev/null >/dev/null 2>&1' _ "$_DOTFILES_DIR/scripts/tmux-restore.sh" "$TMUX_RESTORE_FILE"
-            # Kill any resurrect spinner still running in the background so it
-            # doesn't interfere with the tmux attach that follows.
-            # Use SIGKILL to bypass the spinner's SIGTERM trap, which would
-            # otherwise call `tmux display-message` without a terminal.
-            pkill -9 -f "tmux_spinner" 2>/dev/null || true
-            tmux has-session -t main 2>/dev/null || tmux new-session -d -c "$_TMUX_DEFAULT_DIR" -s main 2>/dev/null
-            local _attach_wait=0
-            until tmux list-panes -t main 2>/dev/null | grep -q .; do
-              (( _attach_wait++ >= 20 )) && break
-              sleep 0.1
-            done
-            unset _attach_wait
-          elif ! tmux new-session -d -c "$_TMUX_DEFAULT_DIR" -s main 2>/dev/null; then
+          _prompt_tmux_restore_picker "$_DOTFILES_DIR/scripts/tabs.py"
+          # Size the session to this terminal so restored agents start at their final width.
+          if tmux new-session -d -c "$_TMUX_DEFAULT_DIR" -s main -x "$COLUMNS" -y "$(( LINES - 1 ))" 2>/dev/null; then
+            [[ -n "$TMUX_RESTORE_FILE" ]] && \
+              python3 "$_DOTFILES_DIR/scripts/tabs.py" restore --fresh "$TMUX_RESTORE_FILE" </dev/null >/dev/null 2>&1
+          else
             local _tmux_wait=0
             while ! tmux has-session -t main 2>/dev/null; do
-              (( _tmux_wait++ ))
-              if (( _tmux_wait >= 50 )); then
-                break
-              fi
+              (( _tmux_wait++ >= 50 )) && break
               sleep 0.1
             done
           fi
@@ -471,20 +512,6 @@ if command -v tmux >/dev/null 2>&1; then
       fi
       ;;
   esac
-fi
-
-# Ensure tmux autosave loop is running (fallback if client-attached/session-created hook was missed).
-if [[ -n "$TMUX" ]]; then
-  _loop_pid_file="/tmp/tmux-autosave-loop.pid"
-  if ! { [[ -f "$_loop_pid_file" ]] && kill -0 "$(cat "$_loop_pid_file")" 2>/dev/null; }; then
-    _dotfiles_dir=$(cat "$HOME/.config/dotfiles/path" 2>/dev/null)
-    # Double-fork so the loop is re-parented to launchd, not the current shell.
-    # If it stayed a child here, pgrep -P <pane_pid> would find it alongside
-    # codex/claude and save the wrong command in the resurrect file.
-    [[ -n "$_dotfiles_dir" && -x "$_dotfiles_dir/scripts/tmux-autosave-loop.sh" ]] && \
-      (bash "$_dotfiles_dir/scripts/tmux-autosave-loop.sh" &>/dev/null &)
-  fi
-  unset _loop_pid_file _dotfiles_dir
 fi
 
 # pnpm

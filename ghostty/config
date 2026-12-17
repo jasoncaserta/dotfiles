@@ -6,6 +6,7 @@ working-directory = ~/Projects
 theme = "Broadcast"
 window-theme = dark
 font-family = "JetBrainsMono Nerd Font Mono"
+font-codepoint-map = U+F5000-U+F5013=Dotfiles Agent Tabs
 font-size = 16
 window-padding-x = 10
 window-padding-y = 10
@@ -40,6 +41,7 @@ keybind = global:cmd+grave_accent=toggle_quick_terminal
 # Keybindings
 
 keybind = cmd+t=text:\x01c
+keybind = cmd+shift+t=text:\x01T
 keybind = cmd+w=text:\x01q
 keybind = ctrl+tab=text:\x01n
 keybind = ctrl+shift+tab=text:\x01p
