@@ -25,17 +25,32 @@ fi
 
 # Command-finish alerts for long-running commands.
 autoload -Uz add-zsh-hook
-typeset -g _terminal_alert_started_at=0
+typeset -g _terminal_alert_started_at=-1  # -1: no command; SECONDS is 0 in a new shell
 typeset -g _terminal_alert_command=''
 typeset -g TERMINAL_ALERT_MIN_SECONDS=${TERMINAL_ALERT_MIN_SECONDS:-3}
+
+# Full-screen and interactive programs: you're watching them, so they're not
+# "working" and quitting them needs no alert. Agents set their own tab state.
+typeset -ga _terminal_alert_skip=(claude codex agy gemini vim nvim vi less more man ssh
+  htop top btop tmux fzf watch tig lazygit python python3 node irb psql sqlite3)
+typeset -g _terminal_alert_status=0
+
+_terminal_alert_status_precmd() { _terminal_alert_status=$? }
 
 _terminal_alert_preexec() {
   _terminal_alert_started_at=$SECONDS
   _terminal_alert_command=$1
 }
 
+# The command's program, skipping sudo, env and variable assignments.
+_terminal_alert_program() {
+  local -a words=(${(z)1})
+  while [[ "${words[1]}" == (sudo|env|command|noglob|nocorrect|time|*=*) ]]; do shift words; done
+  print -r -- "${words[1]:t}"
+}
+
 _terminal_alert_precmd() {
-  if (( _terminal_alert_started_at == 0 )); then
+  if (( _terminal_alert_started_at < 0 )); then
     return 0
   fi
 
@@ -44,10 +59,13 @@ _terminal_alert_precmd() {
   local notify_message=${command_text[1,60]:-"Command complete"}
   local tmux_window_id=''
 
-  _terminal_alert_started_at=0
+  _terminal_alert_started_at=-1
   _terminal_alert_command=''
 
   (( runtime >= TERMINAL_ALERT_MIN_SECONDS )) || return 0
+  # Ctrl+C (130) means you stopped it yourself.
+  (( _terminal_alert_status != 130 )) || return 0
+  (( ${_terminal_alert_skip[(Ie)$(_terminal_alert_program "$command_text")]} )) && return 0
 
   if [[ -n "${TMUX_PANE:-}" ]] && command -v tmux >/dev/null 2>&1; then
     tmux_window_id=$(tmux display-message -p -t "${TMUX_PANE}" '#{window_id}' 2>/dev/null || printf '')
@@ -59,14 +77,11 @@ _terminal_alert_precmd() {
 }
 
 # A shell command running over a second spins the tab like an agent, and
-# one that finishes while you're on another tab leaves ✓. Agents set their
-# own state; full-screen programs aren't "working".
+# one that finishes while you're on another tab leaves ✓.
 typeset -g _shell_tab_token=''
 _shell_tab_preexec() {
   [[ -n "${TMUX_PANE:-}" ]] || return 0
-  case "${${(z)1}[1]}" in
-    claude|codex|agy|gemini|vim|nvim|vi|less|more|man|ssh|htop|top|btop|tmux|fzf|watch|tig|lazygit) return 0 ;;
-  esac
+  (( ${_terminal_alert_skip[(Ie)$(_terminal_alert_program "$1")]} )) && return 0
   _shell_tab_token="$$.$EPOCHREALTIME"
   local pane="$TMUX_PANE" token="$_shell_tab_token"
   tmux set -pq -t "$pane" @shell_busy "$token" 2>/dev/null
@@ -85,7 +100,7 @@ _shell_tab_precmd() {
   info=$(tmux display -p -t "$TMUX_PANE" '#{@agent_name}|#{window_id}' \; set -puq -t "$TMUX_PANE" @shell_busy 2>/dev/null)
   [[ "${info%%|*}" == Shell ]] || return 0
   local win="${info#*|}" state=idle
-  if (( SECONDS - _terminal_alert_started_at >= TERMINAL_ALERT_MIN_SECONDS )) && \
+  if (( SECONDS - _terminal_alert_started_at >= TERMINAL_ALERT_MIN_SECONDS && _terminal_alert_status != 130 )) && \
       ! tmux list-clients -F '#{pane_id} #{client_flags}' 2>/dev/null | grep -q "^$TMUX_PANE .*focused"; then
     state=done
   fi
@@ -172,6 +187,8 @@ add-zsh-hook preexec _shell_tab_preexec
 add-zsh-hook preexec _tmux_rename_preexec
 add-zsh-hook preexec _tmux_clear_attention_preexec
 add-zsh-hook precmd _shell_tab_precmd  # Before _terminal_alert_precmd resets the start time.
+# First of all precmd hooks, so it still sees the command's exit status.
+precmd_functions=(_terminal_alert_status_precmd ${precmd_functions:#_terminal_alert_status_precmd})
 add-zsh-hook precmd _terminal_alert_precmd
 add-zsh-hook precmd _tmux_rename_precmd
 
@@ -197,7 +214,7 @@ _tmux_run_agent() {
   # into this tab. The wrappers read this to tell they are nested.
   local -x DOTFILES_AGENT_PANE="${TMUX_PANE:-}"
   # The agent reports its own turns. Exiting the CLI isn't a completed task.
-  _terminal_alert_started_at=0
+  _terminal_alert_started_at=-1
   # A restore types its command into the new shell. Clear it and the
   # scrollback so the tab opens straight into the conversation.
   if [[ -n "${DOTFILES_RESTORE:-}" ]]; then

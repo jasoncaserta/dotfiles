@@ -15,7 +15,7 @@ U2=22222222-2222-4222-8222-222222222222
 U3=33333333-3333-4333-8333-333333333333
 U4=44444444-4444-4444-8444-444444444444
 
-export XDG_STATE_HOME="$TMP/state" FAKE_BIN="$TMP/bin" FAKE_AGENT_LOG="$TMP/agents.log"
+export XDG_STATE_HOME="$TMP/state" FAKE_BIN="$TMP/bin" FAKE_AGENT_LOG="$TMP/agents.log" FAKE_OPEN_LOG="$TMP/open.log"
 export ZDOTDIR="$TMP/zdot"
 # Own socket folder, and forget the real server: any tmux call that loses track
 # of the test server must find nothing, never your real tabs.
@@ -31,7 +31,7 @@ for cli in claude codex agy; do
   chmod +x "$FAKE_BIN/$cli"
 done
 # No desktop notifications: notify.sh reaches Hammerspoon through `open`.
-printf '#!/bin/sh\nexit 0\n' > "$FAKE_BIN/open"
+printf '#!/bin/sh\necho "$*" >> "$FAKE_OPEN_LOG"\n' > "$FAKE_BIN/open"
 chmod +x "$FAKE_BIN/open"
 # Load the real shell config, then put the fakes first on PATH.
 for f in .zshenv .zprofile; do
@@ -307,9 +307,25 @@ check "a command running over a second spins the tab" '[[ "$(t display -p -t "$s
 wait_for 5 '[[ "$(t display -p -t "$sh_win" "#{@agent_state}")" != running ]]'
 check "finishing on another tab leaves ✓, not !" \
   '[[ "$(t display -p -t "$sh_win" "#{@agent_state}#{@needs_attention}")" == done ]]'
+wait_for 3 'grep -q showNotify "$FAKE_OPEN_LOG" 2>/dev/null'
+check "and sends an alert" 'grep -q showNotify "$FAKE_OPEN_LOG" 2>/dev/null'
 t send-keys -t "$sh_win" 'true' Enter
 sleep 1.5
 check "a quick command doesn't spin" '[[ -z "$(t display -p -t "$sh_win" "#{@agent_state}")" ]]'
+notified() { grep -c showNotify "$FAKE_OPEN_LOG" 2>/dev/null || echo 0; }
+before=$(notified)
+t send-keys -t "$sh_win" 'less /etc/hosts' Enter
+sleep 3.5
+check "a full-screen program doesn't spin" '[[ -z "$(t display -p -t "$sh_win" "#{@agent_state}")" ]]'
+t send-keys -t "$sh_win" q
+sleep 1.5
+check "quitting it sends no alert" '[[ "$(notified)" == "$before" ]]'
+t send-keys -t "$sh_win" 'sleep 10' Enter
+sleep 3.5
+t send-keys -t "$sh_win" C-c
+sleep 1.5
+check "a command stopped with Ctrl+C sends no alert or ✓" \
+  '[[ "$(notified)" == "$before" && -z "$(t display -p -t "$sh_win" "#{@agent_state}")" ]]'
 
 echo
 if (( FAILED )); then echo "FAILED"; exit 1; fi
