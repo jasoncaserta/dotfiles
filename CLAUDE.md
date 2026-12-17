@@ -13,7 +13,7 @@ For prompt color/icon/segment tweaks, the relevant block is almost always under 
 
 ## tmux / zsh Debugging
 
-Instead of manually repeating `tmux source-file`, `tmux show-hooks`, `zsh -n`, and resurrection file inspections, run the diagnostic script first:
+Instead of manually repeating `tmux source-file`, `tmux show-hooks`, `zsh -n`, and saved tab state inspections, run the diagnostic script first:
 
 ```bash
 bash /Users/jasoncaserta/Projects/dotfiles/scripts/tmux-check.sh

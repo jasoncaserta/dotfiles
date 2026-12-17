@@ -17,7 +17,7 @@ Use the diagnostic script before manually repeating tmux and shell checks:
 bash /Users/jasoncaserta/Projects/dotfiles/scripts/tmux-check.sh
 ```
 
-This replaces repeated ad hoc runs of `tmux source-file`, `tmux show-hooks`, `zsh -n`, and resurrection-file inspections. Only dig deeper into individual files when the diagnostic output points to a specific issue.
+This replaces repeated ad hoc runs of `tmux source-file`, `tmux show-hooks`, `zsh -n`, and saved tab state inspections. Only dig deeper into individual files when the diagnostic output points to a specific issue.
 
 For shell syntax checks, `zsh -n <file>` is sufficient; do not source the file just to check syntax.
 

@@ -109,14 +109,14 @@ def screen_footer(pane):
     return "\n".join(lines[-14:]).lower()
 
 
-def screen_event(pane):
-    # Some CLI versions have no permission or failure event. Only inspect the
-    # visible footer of an active turn, never scrollback or saved transcripts.
+def screen_event(pane, agent):
+    # Hooks come first. Read the visible footer only for what a CLI has no hook
+    # for: Codex reports approvals and questions, Antigravity reports neither.
     footer = screen_footer(pane)
-    if re.search(r"(?:would you like to (?:run|allow|apply)|approval required|"
+    if agent == "Antigravity" and re.search(r"(?:would you like to (?:run|allow|apply)|approval required|"
                  r"allow (?:once|this time)|always (?:allow|proceed)|permission required)", footer):
         return "approval"
-    if re.search(r"(?:enter to (?:submit|select)|esc to cancel).*(?:tab to|arrow keys|skip question)", footer):
+    if agent == "Antigravity" and re.search(r"(?:enter to (?:submit|select)|esc to cancel).*(?:tab to|arrow keys|skip question)", footer):
         return "question"
     # An earlier failure can stay on screen while a new turn shows its busy hint.
     if not re.search(r"esc to (?:interrupt|cancel)", footer) and re.search(r"(?m)^\s*[■⚠✗×! ]* *(?:you.ve hit your usage limit|quota exhausted|"
@@ -162,7 +162,7 @@ def spin():
                             continue
                         if agent == "Claude":
                             continue
-                        detected = screen_event(pane)
+                        detected = screen_event(pane, agent)
                         if detected != state and (detected or state != "running"):
                             handle(pane, agent, detected or "running", {}, probe=state)
                     except subprocess.CalledProcessError:
@@ -188,8 +188,13 @@ def handle(pane, agent, event, data, probe=None):
             return
         pane = matches[0]
     if session and not probe:
+        known = tmux("display-message", "-p", "-t", pane, "#{@agent_session}")
         tmux("set", "-pq", "-t", pane, "@agent_session", session,
              ";", "set", "-pq", "-t", pane, "@agent_cli", CLI[agent])
+        if known != session:
+            # A new or switched conversation changes what restore should reopen.
+            subprocess.Popen([sys.executable, str(HERE / "tabs.py"), "save"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if event == "session":
         if session and not probe:
             name_resumed(pane, agent, session, data)

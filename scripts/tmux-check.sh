@@ -3,9 +3,7 @@
 # Run this before manually inspecting individual files.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-RESURRECT_DIR="$HOME/.tmux/resurrect"
-SAVE_SCRIPT="$HOME/.tmux/plugins/tmux-resurrect/scripts/save.sh"
-LAST="$RESURRECT_DIR/last"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/tabs"
 
 ok()   { printf '  [ok]  %s\n' "$*"; }
 warn() { printf '  [!!]  %s\n' "$*"; }
@@ -20,37 +18,23 @@ else
   warn "tmux server NOT running"
 fi
 
-# 2. resurrect plugin present?
-if [[ -x "$SAVE_SCRIPT" ]]; then
-  ok "tmux-resurrect save.sh found"
+# 2. Saved tab state: newest file per tmux server, with agent tabs listed.
+echo ""
+echo "=== saved tabs ==="
+if compgen -G "$STATE_DIR/tabs-*.json" >/dev/null; then
+  python3 "$SCRIPT_DIR/tabs.py" list | cut -f1 | sed 's/^/  /'
+  newest=$(ls -t "$STATE_DIR"/tabs-*.json | head -1)
+  info "Newest file: $newest"
 else
-  warn "tmux-resurrect save.sh missing: $SAVE_SCRIPT"
+  warn "No saved tab state in $STATE_DIR"
 fi
 
-# 3. Last save file age
-source "$SCRIPT_DIR/_tmux-save-common.sh"
-if [[ -e "$LAST" ]]; then
-  age=$(_file_age_str "$RESURRECT_DIR/$(readlink "$LAST" 2>/dev/null || echo '')")
-  ok "Last resurrect save: $age"
-else
-  warn "No resurrect 'last' symlink found at $LAST"
-fi
-
-# 4. Autosave list
-if [[ -f "$RESURRECT_DIR/last-auto-list" ]]; then
-  info "Recent auto-saves:"
-  while IFS= read -r line; do
-    f="$RESURRECT_DIR/$line"
-    [[ -f "$f" ]] && printf '        %s (%s)\n' "$line" "$(_file_age_str "$f")"
-  done < "$RESURRECT_DIR/last-auto-list"
-fi
-
-# 5. tmux session hooks (after-new-session, etc.)
+# 3. tmux session hooks (after-new-session, etc.)
 echo ""
 echo "=== tmux hooks ==="
 tmux show-hooks -g 2>/dev/null | grep -v '^$' || info "No global hooks set"
 
-# 6. Syntax-check all dotfiles shell scripts
+# 4. Syntax-check all dotfiles shell scripts
 echo ""
 echo "=== shell syntax ==="
 for f in "$SCRIPT_DIR"/*.sh "$HOME"/.zshrc "$HOME"/.zprofile; do
@@ -75,7 +59,7 @@ for f in "$SCRIPT_DIR"/*.sh "$HOME"/.zshrc "$HOME"/.zprofile; do
   esac
 done
 
-# 7. p10k.zsh symlink
+# 5. p10k.zsh symlink
 echo ""
 echo "=== p10k symlink ==="
 p10k_target=$(readlink "$HOME/.p10k.zsh" 2>/dev/null || echo "not a symlink")

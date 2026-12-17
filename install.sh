@@ -310,7 +310,6 @@ fi
 
 install_antigravity_hooks
 install_tab_font
-ensure_git_clone "https://github.com/tmux-plugins/tpm" "$HOME/.tmux/plugins/tpm"
 
 # Write the resolved dotfiles path so tmux helpers can locate scripts at
 # runtime regardless of where the repo was cloned.
@@ -333,14 +332,7 @@ else
   echo "Done. To get future updates: git pull && ./install.sh"
   echo
 fi
-# ── tmux plugins ──────────────────────────────────────────────────────────────
-
-echo "Installing tmux plugins..."
-if [[ -x "$HOME/.tmux/plugins/tpm/bin/install_plugins" ]]; then
-  "$HOME/.tmux/plugins/tpm/bin/install_plugins" >/dev/null 2>&1 && green "  tmux plugins installed"
-else
-  yellow "  TPM not found; skipped plugin install"
-fi
+# ── tmux ──────────────────────────────────────────────────────────────────────
 
 if tmux list-sessions >/dev/null 2>&1; then
   tmux source ~/.tmux.conf 2>&1 && green "  tmux config reloaded"
@@ -398,4 +390,4 @@ echo
 echo "One last step:"
 echo "  • Start a new shell (or open Ghostty) to apply zsh changes."
 echo
-echo "After reboot, reopening Ghostty will auto-attach tmux and restore your last saved layout."
+echo "After reboot, reopening Ghostty will auto-attach tmux and offer to reopen your last saved tabs."

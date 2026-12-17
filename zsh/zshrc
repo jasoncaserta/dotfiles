@@ -126,6 +126,13 @@ add-zsh-hook preexec _tmux_clear_attention_preexec
 add-zsh-hook precmd _terminal_alert_precmd
 add-zsh-hook precmd _tmux_rename_precmd
 
+# Tab state is saved on change. tabs.py coalesces bursts and never blocks.
+_tabs_save() {
+  [[ -n "${TMUX:-}" ]] || return 0
+  python3 "$(cat "$HOME/.config/dotfiles/path" 2>/dev/null)/scripts/tabs.py" save >/dev/null 2>&1 &!
+}
+add-zsh-hook chpwd _tabs_save
+
 _tmux_run_agent() {
   local agent="$1" win
   shift
@@ -133,7 +140,7 @@ _tmux_run_agent() {
   _terminal_alert_started_at=0
   case "${DOTFILES_RESTORE:-}" in
     resume) print -P '%F{green}Resuming saved conversation%f' ;;
-    1) print -P '%F{yellow}No conversation ID in this snapshot. Starting a fresh chat.%f' ;;
+    1) print -P '%F{yellow}No conversation ID was saved for this tab. Starting a fresh chat.%f' ;;
   esac
   if [[ -n "${TMUX_PANE:-}" ]]; then
     win=$(tmux display-message -p -t "$TMUX_PANE" '#{window_id}' 2>/dev/null)
@@ -150,6 +157,7 @@ _tmux_run_agent() {
       [[ "$session" =~ '^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$' ]] || session=''
       tmux set -wq -t "$win" @agent_state idle \; set -pq -t "$TMUX_PANE" @agent_cli "$provider" \; \
         set -pq -t "$TMUX_PANE" @agent_session "$session"
+      _tabs_save
       if [[ -n "$session" && -z "${DOTFILES_RESTORE:-}" ]]; then
         local label=${${${provider/claude/Claude}/codex/Codex}/agy/Antigravity}
         python3 "$(cat "$HOME/.config/dotfiles/path" 2>/dev/null)/scripts/agent-tab.py" name "$label" "$session" \
@@ -164,6 +172,7 @@ _tmux_run_agent() {
       tmux set -wuq -t "$win" @agent_state \; set -wuq -t "$win" @agent_name \; \
         set -wuq -t "$win" @agent_pane \; set -wuq -t "$win" @agent_probe \; \
         set -puq -t "$TMUX_PANE" @agent_cli \; set -puq -t "$TMUX_PANE" @agent_session 2>/dev/null
+      _tabs_save
       open -g "hammerspoon://dismissNotify?winKey=${win}&force=1" >/dev/null 2>&1 &!
     fi
   }
@@ -195,38 +204,15 @@ gemini() { _tmux_run_agent gemini "$@" }
 
 _prompt_tmux_restore_picker() {
   setopt local_options no_monitor
-  local resurrect_dir="$HOME/.tmux/resurrect"
+  local tabs_py="$1"
 
   # Bail early if another terminal already started the session
   tmux has-session -t main 2>/dev/null && return 1
   command -v fzf >/dev/null 2>&1 || return 1
 
-  # Source _file_age_str from the shared helpers file
-  source "${${(%):-%x}:A:h:h}/scripts/_tmux-save-common.sh"
-
-  local -a entries=()
-  local line
-  while IFS= read -r line; do
-    [[ -n "$line" && -f "$resurrect_dir/$line" ]] && \
-      entries+=("auto  $(_file_age_str "$resurrect_dir/$line")"$'\t'"$line")
-  done < <(cat "$resurrect_dir/last-auto-list" 2>/dev/null)
-  while IFS= read -r line; do
-    [[ -n "$line" && -f "$resurrect_dir/$line" ]] && \
-      entries+=("manual  $(_file_age_str "$resurrect_dir/$line")"$'\t'"$line")
-  done < <(cat "$resurrect_dir/last-manual-list" 2>/dev/null)
-
-  # Always include the most recent save (last symlink) at the top if not already listed.
-  # Handles the race where kill-server happened before _update_save_list could write the entry.
-  local _last_target
-  _last_target="$(readlink "$resurrect_dir/last" 2>/dev/null || printf '')"
-  if [[ -n "$_last_target" && -f "$resurrect_dir/$_last_target" ]]; then
-    local _already_in=0 _e
-    for _e in "${entries[@]}"; do
-      [[ "${_e##*$'\t'}" == "$_last_target" ]] && { _already_in=1; break; }
-    done
-    (( _already_in )) || entries=("latest  $(_file_age_str "$resurrect_dir/$_last_target")"$'\t'"$_last_target" "${entries[@]}")
-  fi
-
+  local -a entries
+  entries=("${(@f)$(python3 "$tabs_py" list 2>/dev/null)}")
+  entries=(${entries:#})
   (( ${#entries[@]} == 0 )) && return 1
   entries+=("new session"$'\t')
 
@@ -244,8 +230,7 @@ _prompt_tmux_restore_picker() {
   watcher_pid=$!
 
   selected=$(printf '%s\n' "${entries[@]}" | fzf \
-    --prompt='Restore tmux? > ' \
-    --header='Claude restore note: resizing the window (including opening quick terminal) will hide restored output when claude redraws' \
+    --prompt='Restore tabs? > ' \
     --height=~$(( ${#entries[@]} + 3 )) \
     --layout=reverse \
     --delimiter=$'\t' \
@@ -259,48 +244,8 @@ _prompt_tmux_restore_picker() {
   rm -f "$fzf_sock"
   (( fzf_status == 0 )) || return 1
 
-  local file
-  file=$(printf '%s' "$selected" | cut -d$'\t' -f2)
-  [[ -z "$file" ]] && return 1  # "new session" selected
-
-  TMUX_RESTORE_FILE="$resurrect_dir/$file"
-  return 0
-}
-
-_run_with_spinner() {
-  local message="$1"
-  shift
-
-  # Write directly to /dev/tty so output is visible even when p10k instant
-  # prompt has stdout redirected during zshrc initialisation.
-  local _tty
-  _tty=$(tty 2>/dev/null) || _tty=/dev/tty
-
-  setopt local_options no_monitor  # suppress job-control notifications for the spinner
-  local spinner_pid=''
-  (
-    local frames=('⣾' '⣽' '⣻' '⢿' '⡿' '⣟' '⣯' '⣷')
-    local i=1
-    while true; do
-      printf '\r%s  %s' "${frames[i]}" "$message" >> "$_tty" 2>/dev/null || break
-      i=$(( (i % ${#frames[@]}) + 1 ))
-      sleep 0.1
-    done
-  ) &
-  spinner_pid=$!
-
-  "$@"
-  local cmd_status=$?
-
-  kill "$spinner_pid" 2>/dev/null || true
-  wait "$spinner_pid" 2>/dev/null || true
-  printf '\r%*s\r' "$(( ${#message} + 3 ))" '' >> "$_tty" 2>/dev/null || true
-
-  if (( cmd_status != 0 )); then
-    printf 'error: %s failed (exit %d)\n' "$message" "$cmd_status" >&2
-  fi
-
-  return "$cmd_status"
+  TMUX_RESTORE_FILE="${selected#*$'\t'}"
+  [[ -n "$TMUX_RESTORE_FILE" ]]
 }
 
 jason() {
@@ -329,8 +274,7 @@ tmux (prefix Ctrl-A)
   prefix -         Split vertical
   prefix h/j/k/l   Navigate panes
   prefix r         Reload tmux config
-  prefix Ctrl-s    Save tmux snapshot
-  prefix Ctrl-r    Restore tmux snapshot
+  prefix Ctrl-r    Reopen tabs from the last save
   M-Left           Previous tab
   M-Right          Next tab
   Middle-click     Kill clicked tab
@@ -423,37 +367,17 @@ if command -v tmux >/dev/null 2>&1; then
         # auto-started tmux sessions land in the same place.
         _TMUX_DEFAULT_DIR="$HOME/Projects"
         if ! tmux list-sessions >/dev/null 2>&1; then
-          local TMUX_RESTORE_FILE=''
-          local should_restore=0
-
-          if _prompt_tmux_restore_picker; then
-            should_restore=1
-          fi
-
-          local _DOTFILES_DIR
+          local TMUX_RESTORE_FILE='' _DOTFILES_DIR
           _DOTFILES_DIR="$(cat ~/.config/dotfiles/path 2>/dev/null)"
-          if (( should_restore )) && [ -x "$_DOTFILES_DIR/scripts/tmux-restore.sh" ] && [ -n "$TMUX_RESTORE_FILE" ]; then
-            _run_with_spinner "Restoring tmux snapshot..." \
-              zsh -c '"$1" "$2" </dev/null >/dev/null 2>&1' _ "$_DOTFILES_DIR/scripts/tmux-restore.sh" "$TMUX_RESTORE_FILE"
-            # Kill any resurrect spinner still running in the background so it
-            # doesn't interfere with the tmux attach that follows.
-            # Use SIGKILL to bypass the spinner's SIGTERM trap, which would
-            # otherwise call `tmux display-message` without a terminal.
-            pkill -9 -f "tmux_spinner" 2>/dev/null || true
-            tmux has-session -t main 2>/dev/null || tmux new-session -d -c "$_TMUX_DEFAULT_DIR" -s main 2>/dev/null
-            local _attach_wait=0
-            until tmux list-panes -t main 2>/dev/null | grep -q .; do
-              (( _attach_wait++ >= 20 )) && break
-              sleep 0.1
-            done
-            unset _attach_wait
-          elif ! tmux new-session -d -c "$_TMUX_DEFAULT_DIR" -s main 2>/dev/null; then
+          _prompt_tmux_restore_picker "$_DOTFILES_DIR/scripts/tabs.py"
+          # Size the session to this terminal so restored agents start at their final width.
+          if tmux new-session -d -c "$_TMUX_DEFAULT_DIR" -s main -x "$COLUMNS" -y "$(( LINES - 1 ))" 2>/dev/null; then
+            [[ -n "$TMUX_RESTORE_FILE" ]] && \
+              python3 "$_DOTFILES_DIR/scripts/tabs.py" restore "$TMUX_RESTORE_FILE" </dev/null >/dev/null 2>&1
+          else
             local _tmux_wait=0
             while ! tmux has-session -t main 2>/dev/null; do
-              (( _tmux_wait++ ))
-              if (( _tmux_wait >= 50 )); then
-                break
-              fi
+              (( _tmux_wait++ >= 50 )) && break
               sleep 0.1
             done
           fi
@@ -469,20 +393,6 @@ if command -v tmux >/dev/null 2>&1; then
       fi
       ;;
   esac
-fi
-
-# Ensure tmux autosave loop is running (fallback if client-attached/session-created hook was missed).
-if [[ -n "$TMUX" ]]; then
-  _loop_pid_file="/tmp/tmux-autosave-loop.pid"
-  if ! { [[ -f "$_loop_pid_file" ]] && kill -0 "$(cat "$_loop_pid_file")" 2>/dev/null; }; then
-    _dotfiles_dir=$(cat "$HOME/.config/dotfiles/path" 2>/dev/null)
-    # Double-fork so the loop is re-parented to launchd, not the current shell.
-    # If it stayed a child here, pgrep -P <pane_pid> would find it alongside
-    # codex/claude and save the wrong command in the resurrect file.
-    [[ -n "$_dotfiles_dir" && -x "$_dotfiles_dir/scripts/tmux-autosave-loop.sh" ]] && \
-      (bash "$_dotfiles_dir/scripts/tmux-autosave-loop.sh" &>/dev/null &)
-  fi
-  unset _loop_pid_file _dotfiles_dir
 fi
 
 # pnpm

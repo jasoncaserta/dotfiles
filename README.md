@@ -9,31 +9,27 @@ Ghostty + tmux + zsh + Powerlevel10k + eza + zoxide setup for macOS with smart t
 **Persistent tmux session**
 Ghostty always attaches to (or creates) a session named `main`. Works in the quick terminal. Set `NO_AUTO_TMUX=1` to skip.
 
-**Smart auto-save**
-Snapshots save automatically every 30 seconds via a background loop that starts with Ghostty and runs as long as tmux is alive. Only one loop runs at a time. Green text appears in the status bar for 5 seconds after each save instead of the default resurrect banner.
+**Tab saving**
+Tabs save as they change: when a tab opens, closes, is renamed or selected, when a shell changes folder, and when an agent starts, exits or switches conversation. Each tmux server writes its own file in `~/.local/state/dotfiles/tabs/`, and the last 5 are kept. A save waits 1.5 seconds so bursts of changes become one write, and a server that is shutting down never writes a half-closed state.
 
 **Restore picker**
-On a fresh Ghostty launch when tmux is not running, an fzf picker shows recent saves grouped by type:
+On a fresh Ghostty launch when tmux is not running, an fzf picker lists saved tab sets that include at least one agent:
 
 ```
-Restore tmux? >
-> auto    2m ago
-  auto    35m ago
-  manual  1h ago
+Restore tabs? >
+> 2m ago · 5 tabs · Retailer timestamps, Agent tab restore, …
+  3h ago · 2 tabs · Flagged listing rules
   new session
 ```
 
 If the quick terminal and a regular Ghostty window open simultaneously, both show the picker; whichever you answer first wins and the other dismisses automatically.
-
-**Status bar save times**
-The top right shows the age of the last automatic and manual saves, for example `A 12s  M 5m`.
 
 **Long-running command notifications**
 Any command taking longer than 3 seconds triggers a macOS notification via Hammerspoon when it finishes. The notification title shows the command name; clicking it opens Ghostty quick terminal and jumps to the tmux tab where it ran. Threshold is configurable via `TERMINAL_ALERT_MIN_SECONDS`.
 
 **Agent tabs**
 
-Launch `claude`, `codex`, or `agy` in its own tmux tab. On this Mac `gemini` also launches Antigravity. The first usable prompt supplies up to three keywords for the tab name. This runs locally without another model call. Use `Ctrl+A`, then `,` to override it. Titles appear in the status bar, snapshots, and desktop alerts, so keep sensitive details out of the first prompt.
+Launch `claude`, `codex`, or `agy` in its own tmux tab. On this Mac `gemini` also launches Antigravity. The first usable prompt supplies up to three keywords for the tab name. This runs locally without another model call. Use `Ctrl+A`, then `,` to override it. Titles appear in the status bar, saved tab state, and desktop alerts, so keep sensitive details out of the first prompt.
 
 | Tab | Meaning |
 |-----|---------|
@@ -77,15 +73,14 @@ RTK is installed by Homebrew and reduces shell-output token usage. Claude and le
 
 **Conversation restore**
 
-Reattaching to a running tmux server keeps the same processes. On a full restore, tmux-resurrect rebuilds the layout. The restore helper then opens the recorded conversation for each pane using `claude --resume ID`, `codex resume ID`, or `agy --conversation ID`. Two chats in the same directory can resume independently. A running turn or shell process cannot continue across a reboot.
+A saved tab is its name, folder, provider and conversation ID. The conversation itself stays in each CLI's local history, so restore recreates the windows and runs `claude --resume ID`, `codex resume ID` or `agy --conversation ID` in each agent tab. Shell tabs reopen in their folder. The previously selected tab is selected again. Two chats in the same folder resume independently. A running turn or shell process cannot continue across a reboot, and split panes reopen as a single pane.
 
-The hooks record each CLI’s conversation ID in a pane option. Automatic and manual saves include that ID with the pane in the `main` snapshot. The conversation itself stays in the provider’s local history. A snapshot without a usable ID restores scrollback and opens a fresh chat with a notice. If a saved ID no longer exists, the CLI reports the failure. Restore never guesses the most recent conversation in a directory.
+The hooks record each CLI's conversation ID in a pane option. Codex and Antigravity fire no hook until the first prompt, so the zsh wrapper also records the ID from a resume command. A tab without an ID opens a fresh chat with a notice. If a saved ID no longer exists, the CLI reports the failure. Restore never guesses the most recent conversation in a folder.
 
-Resizing a restored Claude or Antigravity pane can still make the preserved output above the banner unreachable; this appears to be part of the terminal redraw behavior rather than something tmux can reliably prevent.
-Only the last 3 autosaves and last 3 manual saves are retained, along with their matching pane-content sidecars.
+`prefix Ctrl-r` reopens tabs from the newest saved set into the running session, skipping conversations that are already open.
 
 **tmux diagnostics**
-Run `bash scripts/tmux-check.sh` to diagnose common issues in one pass — checks the tmux server, resurrect plugin, last save age, global hooks, shell script syntax, and the p10k symlink. Use this instead of manually running `tmux show-hooks`, `zsh -n`, and resurrection file inspections separately.
+Run `bash scripts/tmux-check.sh` to diagnose common issues in one pass — checks the tmux server, saved tab sets, global hooks, shell script syntax, and the p10k symlink. Use this instead of manually running `tmux show-hooks`, `zsh -n`, and saved-state inspections separately.
 
 **Powerlevel10k prompt**
 A powerline-style prompt with colored segments on the left and right:
@@ -185,7 +180,7 @@ This setup intentionally does not fall back to Script Editor notifications. If H
 
 **3. Restart your shell** or open a new Ghostty window for zsh changes to take effect.
 
-After a reboot, open Ghostty and use the restore picker to choose a snapshot or start a new session.
+After a reboot, open Ghostty and use the restore picker to reopen a saved tab set or start a new session.
 
 ## Customization
 
@@ -230,8 +225,7 @@ tmux prefix is `Ctrl-A`.
 | `prefix -` | Split vertical |
 | `prefix h/j/k/l` | Navigate panes (vim-style) |
 | `prefix r` | Reload tmux config |
-| `prefix Ctrl-s` | Save tmux snapshot manually |
-| `prefix Ctrl-r` | Restore tmux snapshot manually |
+| `prefix Ctrl-r` | Reopen tabs from the last save that aren't open |
 | `M-Left / M-Right` | Previous / next tab |
 | `Ctrl+A` then `Shift+M` | Toggle quiet mode for agent alerts |
 | `Middle-click status bar` | Kill clicked tab |
