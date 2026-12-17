@@ -64,7 +64,6 @@ The installer manages the following files.
 | `~/.gemini/settings.json` | `gemini/settings.json` | Legacy Gemini CLI settings |
 | `~/.gemini/GEMINI.md` | `gemini/GEMINI.md` | Global instructions |
 | `~/.gemini/hooks/` | `gemini/hooks/` | Gemini shell-command rewrite hook |
-| `~/.gemini/policies/` | `gemini/policies/` | Auto-allow rules for Gemini |
 
 **Conversation restore**
 

@@ -254,7 +254,6 @@ if [[ "$role" == leader ]]; then
   link "$DOTFILES/codex/AGENTS.md"        "$HOME/AGENTS.md"
   link "$DOTFILES/gemini/settings.json"   "$HOME/.gemini/settings.json"
   link "$DOTFILES/gemini/GEMINI.md"       "$HOME/.gemini/GEMINI.md"
-  link "$DOTFILES/gemini/policies"        "$HOME/.gemini/policies"
   link "$DOTFILES/zsh/p10k.zsh"           "$HOME/.p10k.zsh"
   chmod +x "$DOTFILES/scripts/notify.sh"
 
@@ -280,7 +279,6 @@ else
   link "$DOTFILES/codex/AGENTS.md"        "$HOME/AGENTS.md"
   merge_settings_json "$DOTFILES/gemini/settings.json"   "$HOME/.gemini/settings.json"
   link "$DOTFILES/gemini/GEMINI.md"       "$HOME/.gemini/GEMINI.md"
-  link "$DOTFILES/gemini/policies"        "$HOME/.gemini/policies"
   # config.toml has machine-specific paths (MCP servers, project trust levels) — skip on follower
 fi
 
