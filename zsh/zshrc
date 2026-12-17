@@ -1,8 +1,9 @@
-# Powerlevel10k instant prompt redirects stdio during startup. Disable it for
-# the first Ghostty shell so tmux restore/attach runs with a normal terminal.
-if [[ -z "${TMUX:-}" && "${TERM_PROGRAM:-}" = "ghostty" && -z "${NO_AUTO_TMUX:-}" ]]; then
-  typeset -g POWERLEVEL9K_INSTANT_PROMPT=off
-fi
+# Powerlevel10k instant prompt is off. It can't show git status, so a new tab
+# drew the prompt without the branch, then again with it ~0.1 s later. Off,
+# the first prompt waits for git (POWERLEVEL9K_VCS_MAX_SYNC_LATENCY_SECONDS)
+# and appears once, complete, at about the same moment. Off also lets the
+# first Ghostty shell run tmux restore/attach with a normal terminal.
+typeset -g POWERLEVEL9K_INSTANT_PROMPT=off
 
 # A restored shell tab: print what it showed before (scripts/tabs.py). This
 # runs before instant prompt, which must not see console output.
