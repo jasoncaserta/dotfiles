@@ -7,6 +7,7 @@ restore only recreates windows and runs each provider's resume command.
   tabs.py save              Debounced save, called from hooks. Never blocks.
   tabs.py flush TOKEN       Internal: the delayed write behind `save`.
   tabs.py list              Restorable states, newest first, for the picker.
+  tabs.py preview [FILE]    The tabs in one state, for the picker's preview.
   tabs.py closed            A tab just closed: record its conversation now, then save.
   tabs.py restore [--fresh] [FILE]
                             Recreate tabs in session main. Skips open conversations.
@@ -193,8 +194,11 @@ def age(seconds):
 
 
 def list_states():
-    # Only states with an agent tab are worth offering.
+    # Only states with an agent tab are worth offering, and not an older one
+    # whose conversations all appear in a newer one (a server that saved its
+    # tabs again after a restore, say).
     now = time.time()
+    shown = set()
     for path in states():
         try:
             tabs = load(path)
@@ -202,10 +206,37 @@ def list_states():
         except (OSError, ValueError):
             continue
         agents = [t for t in tabs if t.get("cli")]
-        if not agents:
+        sessions = {t["session"] for t in agents if t.get("session")}
+        if not agents or (sessions and sessions <= shown):
             continue
-        names = ", ".join(t["name"] for t in agents[:4]) + (" …" if len(agents) > 4 else "")
-        print(f"{age(int(now - saved))} · {len(tabs)} tabs · {names}\t{path}")
+        shown |= sessions
+        count = f"{len(tabs)} tab" + ("s" if len(tabs) != 1 else "")
+        agent_count = f"{len(agents)} agent" + ("s" if len(agents) != 1 else "")
+        print(f"{age(int(now - saved))} · {count} · {agent_count}\t{path}")
+
+
+# The tab bar's logos (ghostty/AgentTabs.ttf) and colors.
+LOGOS = {"claude": "\033[38;5;209m\U000F5011", "codex": "\033[38;2;78;91;255m\U000F5000",
+         "agy": "\033[38;5;183m\U000F5012"}
+
+
+def preview(path=None):
+    if not path:
+        print("Start with one empty shell.")
+        return
+    try:
+        tabs = load(path)
+    except (OSError, ValueError):
+        print("This save can't be read.")
+        return
+    home = str(Path.home())
+    for tab in tabs:
+        logo = LOGOS.get(tab.get("cli"), "\033[2m›")
+        cwd = tab.get("cwd") or ""
+        cwd = "~" + cwd[len(home):] if cwd == home or cwd.startswith(home + "/") else cwd
+        name = f"\033[1m{tab.get('name')}\033[22m" if tab.get("active") else tab.get("name")
+        mark = "\033[38;5;81m▸\033[0m" if tab.get("active") else " "
+        print(f"{mark} {logo}\033[0m  {name}  \033[2m{cwd}\033[0m")
 
 
 def resume_command(tab):
@@ -296,6 +327,8 @@ if __name__ == "__main__":
             flush(args[0])
         elif command == "list":
             list_states()
+        elif command == "preview" and len(args) <= 1:
+            preview(*args)
         elif command == "closed" and not args:
             closed_now()
         elif command == "restore" and len([a for a in args if a != "--fresh"]) <= 1:

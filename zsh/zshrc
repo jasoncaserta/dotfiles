@@ -246,6 +246,13 @@ _prompt_tmux_restore_picker() {
   (( ${#entries[@]} == 0 )) && return 1
   entries+=("new session"$'\t')
 
+  # Tall enough for the longest save's tab list in the preview.
+  local entry rows=${#entries[@]} n
+  for entry in "${entries[@]}"; do
+    n=$(python3 "$tabs_py" preview "${entry#*$'\t'}" 2>/dev/null | wc -l)
+    (( n > rows )) && rows=$n
+  done
+
   local selected
   local fzf_sock="${TMPDIR:-/tmp}/tmux-restore-picker.$$.$RANDOM.sock"
   local watcher_pid=
@@ -260,12 +267,16 @@ _prompt_tmux_restore_picker() {
   watcher_pid=$!
 
   selected=$(printf '%s\n' "${entries[@]}" | fzf \
-    --prompt='Restore tabs? > ' \
-    --height=~$(( ${#entries[@]} + 3 )) \
+    --prompt='Restore tabs > ' \
+    --header='enter restore · esc new session' \
+    --height=$(( rows + 4 )) \
     --layout=reverse \
     --delimiter=$'\t' \
     --with-nth=1 \
     --no-sort \
+    --no-info \
+    --preview="python3 ${(q)tabs_py} preview {2}" \
+    --preview-window='right,60%,border-left' \
     --listen="$fzf_sock" \
     2>/dev/null)
   local fzf_status=$?

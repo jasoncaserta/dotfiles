@@ -249,6 +249,8 @@ fi
 
 install_antigravity_hooks
 install_tab_font
+# Hide "Last login" above the restore picker.
+[[ -e "$HOME/.hushlogin" ]] || { touch "$HOME/.hushlogin"; green "  created ~/.hushlogin"; }
 
 # Write the resolved dotfiles path so tmux helpers can locate scripts at
 # runtime regardless of where the repo was cloned.
