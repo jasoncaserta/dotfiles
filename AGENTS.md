@@ -4,6 +4,8 @@
 
 `install.sh` manages every symlink. To add a dotfile, add its link to `install.sh` and run it; don't also `ln -sf` by hand. This Mac is the leader: run `./install.sh --leader`. Without the flag it runs follower mode, which appends includes instead of linking.
 
+`Cmd+Shift+,` reloads Ghostty's config, but font changes (such as `ghostty/AgentTabs.ttf`) only load after quitting Ghostty with `Cmd+Q`.
+
 ## Checking changes
 
 - Run `bash scripts/tmux-check.sh` first when debugging tmux or zsh. It checks the server, hooks, saved tabs and shell syntax in one pass.
@@ -14,6 +16,7 @@
 
 - `scripts/agent-tab.py` turns each CLI's hooks into tab state; `scripts/tabs.py` saves and restores tabs by conversation ID.
 - Test on a separate server (`tmux -L test -f tmux/tmux.conf`) with `XDG_STATE_HOME` pointed at a scratch folder, so the real saved tabs and sessions aren't touched.
+- Test resumes with throwaway conversations, never ones open in real tabs: two CLIs writing to one conversation's history can corrupt it.
 
 ## BIGFOOT mic helper (macos/bigfoot-thru/)
 
