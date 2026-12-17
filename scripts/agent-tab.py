@@ -134,6 +134,19 @@ def interrupted(pane):
             is not None and not re.search(r"esc to (?:interrupt|cancel)", footer))
 
 
+def stopped(pane, agent, quiet):
+    # Claude shows "esc to interrupt" while it works and "esc to cancel" on its
+    # prompts. Neither, twice in a row, means it stopped without a hook:
+    # Esc, a declined question or a denied permission.
+    if agent != "Claude":
+        return interrupted(pane)
+    if re.search(r"esc to (?:interrupt|cancel)", screen_footer(pane)):
+        quiet.pop(pane, None)
+        return False
+    quiet[pane] = quiet.get(pane, 0) + 1
+    return quiet[pane] >= 2
+
+
 def spin():
     # One clock across all running tabs. No permanent daemon or per-tab timer.
     socket = tmux("display-message", "-p", "#{socket_path}")
@@ -145,6 +158,7 @@ def spin():
         # Dotfiles Agent Tabs, 16 rotations of the same round-ended arc.
         frames = itertools.cycle(map(chr, range(0xF5001, 0xF5011)))
         poll = 0
+        quiet = {}  # Claude panes seen without a busy or prompt hint, by poll count.
         while True:
             # Waiting tabs are watched too: a denied prompt fires no hook.
             tabs = tmux("list-windows", "-a", "-F",
@@ -162,8 +176,9 @@ def spin():
                     try:
                         # A new turn starts before its busy hint is drawn, while the
                         # last turn's "Interrupted" notice is still on screen.
-                        if time.time() - float(since) > 3 and interrupted(pane):
+                        if time.time() - float(since) > 3 and stopped(pane, agent, quiet):
                             handle(pane, agent, "idle", {}, probe=state)
+                            quiet.pop(pane, None)
                             continue
                         # Read the screen only for waits it set itself, never a hook's.
                         if agent == "Claude" or (state != "running" and probed != "1"):
