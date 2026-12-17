@@ -40,6 +40,11 @@ dependencies() {
   [[ -n "$packages" && -n "$casks" ]] || { echo "Missing package lists in install.sh"; return 1; }
   brew list --formula --versions $packages
   brew list --cask --versions $casks
+  # Self-updating apps can be newer than their Homebrew receipts.
+  for tool in Ghostty Hammerspoon; do
+    printf '%s.app ' "$tool"
+    plutil -extract CFBundleShortVersionString raw -o - "/Applications/$tool.app/Contents/Info.plist"
+  done
   for tool in tmux eza fzf zoxide jq; do
     command -v "$tool" >/dev/null || { echo "Missing $tool on PATH"; return 1; }
   done
@@ -140,6 +145,8 @@ tmux_config() {
   tmux -L config -f /dev/null new-session -d -s config 'sleep 60'
   trap 'tmux -L config kill-server 2>/dev/null || true' EXIT
   tmux -L config source-file "$PWD/tmux/tmux.conf"
+  [[ "$(tmux -L config show-window-options -gv window-status-current-style)" == default ]] ||
+    { echo "Active tab should use the configured colors without tmux's underline"; return 1; }
 }
 
 tabs() {

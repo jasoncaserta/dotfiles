@@ -21,7 +21,8 @@ export ZDOTDIR="$TMP/zdot"
 # of the test server must find nothing, never your real tabs.
 TMUX_TMPDIR="$(mktemp -d /tmp/tabs-test.XXXX)"
 export TMUX_TMPDIR
-unset TMUX TMUX_PANE DOTFILES_AGENT_PANE CLAUDE_JOB_DIR
+# A test launched from a restored agent inherits that agent's restore flag.
+unset TMUX TMUX_PANE DOTFILES_AGENT_PANE DOTFILES_RESTORE CLAUDE_JOB_DIR
 mkdir -p "$FAKE_BIN" "$ZDOTDIR" "$TMP/shell"
 
 # Fake CLIs: log the call, then stay running like a TUI.
@@ -187,10 +188,13 @@ tabs reopen
 wait_for 10 '[[ -n "$(window_of "$U2")" ]]'
 check "Cmd+Shift+T reopens the tab closed last" '[[ -n "$(window_of "$U2")" && -z "$(window_of "$U1")" ]]'
 
-t send-keys -t "$exited" 'echo title-test' Enter
-wait_for 5 '[[ "$(t display -p -t "$exited" "#{window_name}")" == zsh ]]'
-check "restored tab returns to normal shell naming after exit" \
-  '[[ "$(t display -p -t "$exited" "#{window_name}#{@dotfiles_restore_keep_name}")" == zsh ]]'
+# The tab can already say zsh before echo runs and temporarily renames it.
+t send-keys -t "$exited" 'echo title-test-$((6*7))' Enter
+shell_title_restored() {
+  t capture-pane -p -t "$exited" | grep -q "^title-test-42" &&
+    [[ "$(t display -p -t "$exited" "#{window_name}#{@dotfiles_restore_keep_name}")" == zsh ]]
+}
+check "restored tab returns to normal shell naming after exit" 'wait_for 5 shell_title_restored'
 
 echo "=== a tab closed right after restore can be reopened ==="
 t kill-server
