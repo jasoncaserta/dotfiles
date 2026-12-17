@@ -198,10 +198,6 @@ ghosttyWatcher:start()
 keyTap:start()
 clickTap:start()
 
--- Show Ghostty's icon on alerts, since clicking one opens Ghostty. macOS keeps
--- the sender's icon on the left (setIdImage no longer works), so it goes right.
-local notifyIcon = hs.image.imageFromAppBundle("com.mitchellh.ghostty")
-
 -- Notification helper invoked via the hammerspoon://showNotify URL event.
 function showNotify(title, message, windowId, sticky)
     local winKey = "__bare__"
@@ -240,7 +236,6 @@ function showNotify(title, message, windowId, sticky)
     end
     pendingNotifications[winKey] = n
     stickyNotifications[winKey] = sticky == true or sticky == "1"
-    if notifyIcon then n:contentImage(notifyIcon) end
     n:send()
 end
 
