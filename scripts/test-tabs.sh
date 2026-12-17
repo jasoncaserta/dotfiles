@@ -33,6 +33,8 @@ done
 # No desktop notifications: notify.sh reaches Hammerspoon through `open`.
 printf '#!/bin/sh\necho "$*" >> "$FAKE_OPEN_LOG"\n' > "$FAKE_BIN/open"
 chmod +x "$FAKE_BIN/open"
+# Also cover commands launched directly by the test server, outside interactive zsh.
+export PATH="$FAKE_BIN:$PATH"
 # Load the real shell config, then put the fakes first on PATH.
 for f in .zshenv .zprofile; do
   printf '[[ -f "$HOME/%s" ]] && source "$HOME/%s"\n' "$f" "$f" > "$ZDOTDIR/$f"

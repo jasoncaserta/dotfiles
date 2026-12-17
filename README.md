@@ -151,6 +151,20 @@ Use leader mode explicitly:
 
 To get updates as a follower: `git pull && ./install.sh`. Behavior changes are picked up by `git pull` alone; new features require re-running `install.sh`.
 
+## Checking updates
+
+Run this from the installed checkout before and after updating the dotfiles, Homebrew packages or agent CLIs.
+
+```bash
+bash scripts/test-all.sh
+```
+
+The suite checks dependencies, config syntax, installed links and hooks, all 20 tab glyphs, and the BIGFOOT helper and LaunchAgent. It runs the installer twice in each of two temporary homes to check leader backups and follower upgrades. Those installs compile the Swift helper but stub out package installs, service changes, tmux reloads and opening System Settings. The tab tests use isolated tmux servers, saved screen samples and fake CLIs.
+
+Each group reports a result. A failed run exits nonzero and keeps the previous passing version list in `${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/test-versions.txt`. The next run shows what changed.
+
+After relevant updates, spot-check live CLI prompts in throwaway conversations, clicking a macOS notification, glyph rendering in Ghostty and the mic after a KVM reconnect. The automated tests can't verify those interactions.
+
 ## Post-install
 
 `install.sh` handles tmux plugin installation and config reload automatically. Two steps remain manual:
