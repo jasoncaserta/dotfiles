@@ -93,7 +93,7 @@ def test_install(home, leader):
     # Keep the real jq, Swift compiler and filesystem operations. Stub system changes.
     tools = home / "bin"
     tools.mkdir()
-    for tool, command in {"brew": 'test "$1" = list', "tmux": "exit 1",
+    for tool, command in {"brew": 'echo "brew $*" >> "$HOME/actions"', "tmux": "exit 1",
                           "launchctl": "exit 0", "open": "exit 0"}.items():
         stub = tools / tool
         stub.write_text("#!/bin/bash\n" + command + "\n")
@@ -111,12 +111,30 @@ def test_install(home, leader):
         (home / ".gemini/config/hooks.json").write_text('{"local-group":{}}')
         (home / ".gemini/settings.json").write_text('{"model":{"name":"local"}}')
 
-    for _ in range(2):
-        cmd = ["bash", "install.sh"] + (["--leader"] if leader else [])
-        result = subprocess.run(cmd, cwd=repo, env=env, stdout=subprocess.PIPE, text=True)
+    # The real suite is already running. Record nested checks instead of recursing.
+    actions = home / "actions"
+    (repo / "scripts/test-all.sh").write_text(
+        'echo check >> "$HOME/actions"\n'
+        'test "${FAIL_CHECK:-}" != "$(grep -c ^check "$HOME/actions")"\n')
+    role = ["--leader"] if leader else []
+    for flags in (role, role + ["--upgrade"]):
+        actions.write_text("")
+        result = subprocess.run(["bash", "install.sh", *flags], cwd=repo, env=env,
+                                stdout=subprocess.PIPE, text=True)
         if result.returncode:
             print(result.stdout)
             result.check_returncode()
+        calls = actions.read_text().splitlines()
+        if "--upgrade" not in flags:
+            assert calls and all(line.startswith("brew list ") for line in calls), calls
+            # Only packages checked by a normal install should be upgraded.
+            formulae = [line.split()[-1] for line in calls if "--cask" not in line]
+            casks = [line.split()[-1] for line in calls if "--cask" in line]
+            assert formulae and casks
+            expected = ["check", "brew update", *calls, "brew upgrade --formula " + " ".join(formulae),
+                        "brew upgrade --cask --greedy " + " ".join(casks), "check"]
+        else:
+            assert calls == expected, calls
         check_install(home, repo, leader)
         if leader:
             assert (home / ".zshrc.bak").read_text() == "# local shell\n", "lost leader backup"
@@ -126,6 +144,16 @@ def test_install(home, leader):
             assert (home / ".codex/hooks.json").read_text().count('"local-hook"') == 1, "lost local hook"
             assert "local-group" in json.loads((home / ".gemini/config/hooks.json").read_text())
             assert json.loads((home / ".gemini/settings.json").read_text())["model"]["name"] == "local"
+
+    for fail in ("1", "2"):
+        actions.write_text("")
+        result = subprocess.run(["bash", "install.sh", "--upgrade", *role], cwd=repo,
+                                env=dict(env, FAIL_CHECK=fail), stdout=subprocess.DEVNULL)
+        assert result.returncode != 0, f"ignored failure of check {fail}"
+        if fail == "1":
+            assert actions.read_text() == "check\n", "Homebrew ran after failed preflight"
+        else:
+            assert actions.read_text().splitlines().count("check") == 2
 
 
 if __name__ == "__main__":

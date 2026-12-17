@@ -153,7 +153,16 @@ To get updates as a follower: `git pull && ./install.sh`. Behavior changes are p
 
 ## Checking updates
 
-Run this from the installed checkout before and after updating the dotfiles, Homebrew packages or agent CLIs.
+On an existing installation, use `--upgrade` to run the full suite, refresh Homebrew, upgrade the packages listed in `install.sh` and their required dependencies, then reapply the dotfiles and rerun the suite.
+
+```bash
+./install.sh --leader --upgrade  # leader Mac
+./install.sh --upgrade           # follower Mac
+```
+
+A failed first check stops the upgrade before Homebrew makes changes. If the final check fails, the command exits with an error and the updates stay installed. For a fresh install or to repair missing dependencies, omit `--upgrade`. The installer leaves separately managed agent CLIs alone.
+
+To check the installed checkout independently, for example after updating an agent CLI, run:
 
 ```bash
 bash scripts/test-all.sh

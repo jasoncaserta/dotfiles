@@ -133,15 +133,32 @@ install_tab_font() {
   fi
 }
 
-case "${1:-}" in
-  --agent-hooks) install_antigravity_hooks; exit 0 ;;
-  --tab-font) install_tab_font; exit 0 ;;
+case "$#:${1:-}" in
+  1:--agent-hooks) install_antigravity_hooks; exit 0 ;;
+  1:--tab-font) install_tab_font; exit 0 ;;
 esac
+
+role=follower
+upgrade=false
+for arg in "$@"; do
+  case "$arg" in
+    --leader) role=leader ;;
+    --upgrade) upgrade=true ;;
+    *)
+      red "Usage: ./install.sh [--leader] [--upgrade] | --agent-hooks | --tab-font"
+      exit 1
+      ;;
+  esac
+done
 
 # ── dependencies ──────────────────────────────────────────────────────────────
 
+formulae=()
+casks=()
+
 brew_install() {
   local pkg="$1"
+  formulae+=("$pkg")
   if brew list "$pkg" >/dev/null 2>&1; then
     green "  already installed: $pkg"
   else
@@ -153,6 +170,7 @@ brew_install() {
 
 brew_install_cask() {
   local pkg="$1"
+  casks+=("$pkg")
   if brew list --cask "$pkg" >/dev/null 2>&1; then
     green "  already installed: $pkg"
   else
@@ -165,6 +183,14 @@ brew_install_cask() {
 if ! command -v brew >/dev/null 2>&1; then
   yellow "Homebrew not found — install it from https://brew.sh then re-run."
   exit 1
+fi
+
+if [[ "$upgrade" == true ]]; then
+  echo "Checking the current installation before upgrading..."
+  bash "$DOTFILES/scripts/test-all.sh"
+  # Limit Homebrew to the packages below and their required dependencies.
+  export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+  brew update
 fi
 
 echo "Installing dependencies..."
@@ -180,20 +206,12 @@ brew_install_cask hammerspoon
 brew_install_cask font-jetbrains-mono-nerd-font
 echo
 
-# ── role selection ────────────────────────────────────────────────────────────
-
-role=follower
-case "${1:-}" in
-  "")
-    ;;
-  --leader)
-    role=leader
-    ;;
-  *)
-    red "Usage: ./install.sh [--leader|--agent-hooks|--tab-font]"
-    exit 1
-    ;;
-esac
+if [[ "$upgrade" == true ]]; then
+  # An unscoped brew upgrade would update every installed package.
+  [[ -n "${formulae[0]:-}" && -n "${casks[0]:-}" ]] || exit 1
+  brew upgrade --formula "${formulae[@]}"
+  brew upgrade --cask --greedy "${casks[@]}"
+fi
 
 echo
 echo "Setting up as $role from $DOTFILES"
@@ -324,6 +342,11 @@ else
   yellow "  → Then: Hammerspoon menu bar icon → Reload Config"
 fi
 echo
+
+if [[ "$upgrade" == true ]]; then
+  echo "Checking the upgraded installation..."
+  bash "$DOTFILES/scripts/test-all.sh"
+fi
 
 # ── remaining manual steps ────────────────────────────────────────────────────
 
