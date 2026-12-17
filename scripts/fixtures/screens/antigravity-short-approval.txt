@@ -1,0 +1,5 @@
+# expect: approval
+  4. No, cancel
+
+  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command
+esc to cancel                                accept-edits · Gemini 4 Neon · high

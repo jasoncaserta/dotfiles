@@ -158,13 +158,23 @@ def name_resumed(pane, agent, session, data):
         tmux("rename-window", "-t", win, label)
 
 
-def screen_footer(pane):
+def prepare_footer(text):
     # Codex pads the space above its input box with blank rows. Count text lines only.
-    lines = [line for line in tmux("capture-pane", "-p", "-t", pane).splitlines() if line.strip()]
+    lines = [line for line in text.splitlines() if line.strip()]
     return "\n".join(lines[-14:]).lower()
 
 
+def screen_footer(pane):
+    return prepare_footer(tmux("capture-pane", "-p", "-t", pane))
+
+
 def screen_event(footer, agent):
+    # Codex 0.178 approval_overlay.rs: a decision list and its confirmation hint.
+    # https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/tui/src/bottom_pane/approval_overlay.rs
+    if (agent == "Codex"
+            and re.search(r"(?m)^[ \t›]*\d+\. (?:yes, |no, |decline and continue\b)", footer)
+            and re.search(r"(?m)^[ \t]*press \S+ to confirm or \S+ to cancel\b[^\n]*\Z", footer)):
+        return "approval"
     # Codex can keep working after the async question tool has returned.
     # Match the queue UI, never a question mark in the conversation.
     if agent == "Codex" and re.search(
@@ -172,11 +182,21 @@ def screen_event(footer, agent):
             r"[ \t]*\?[ \t]+[1-9]\d* questions?\b[^\n]*\n"
             r"[ \t]*\S+ to answer\b", footer):
         return "question"
-    if agent == "Antigravity" and re.search(r"(?:would you like to (?:run|allow|apply)|approval required|"
-                 r"allow (?:once|this time|for this task)|always (?:allow|proceed)|permission required)", footer):
-        return "approval"
-    if agent == "Antigravity" and re.search(r"(?:enter to (?:submit|select)|esc to cancel).*(?:tab to|arrow keys|skip question)", footer):
-        return "question"
+    if agent == "Antigravity":
+        # The last divider separates the live controls from conversation text.
+        # Short panes may show only the key hints, without a divider.
+        dialog = re.split(r"(?m)^[ \t]*─{3,}[ \t]*$", footer)[-1]
+        # Key hints from Herdr: https://github.com/herdrdev/herdr/blob/fc0f99a5c54e40e60270c4f91c20ebaef03bb924/distribution/agent-detection/antigravity.toml
+        hints = "\n".join(dialog.splitlines()[-2:])
+        if "navigate · tab amend" in hints:
+            return "approval"
+        if "navigate · enter select · esc skip" in hints:
+            return "question"
+        if re.search(r"would you like to (?:run|allow|apply)|approval required|"
+                     r"allow (?:once|this time|for this task)|always (?:allow|proceed)|permission required", dialog):
+            return "approval"
+        if re.search(r"(?:enter to (?:submit|select)|esc to cancel).*(?:tab to|arrow keys|skip question)", dialog):
+            return "question"
     # An earlier failure can stay on screen while a new turn shows its busy hint.
     if not re.search(r"esc to (?:interrupt|cancel)", footer) and re.search(r"(?m)^\s*[■⚠✗×! ]* *(?:you.ve hit your usage limit|quota exhausted|"
                  r"rate limit exceeded|error generating response|conversation failed|"
@@ -331,7 +351,13 @@ def handle(pane, agent, event, data, probe=None):
     if probe and previous != probe:
         return
     state = event
-    if event == "resume":
+    if agent == "Codex" and event == "approval" and not probe:
+        # PermissionRequest runs before Codex chooses automatic or human review.
+        # Keep watching the pane. Only a visible approval dialog warrants an alert.
+        if previous in ("running", "approval", "question"):
+            return
+        state = "running"
+    elif event == "resume":
         # An unrelated tool can finish while the queued question is still open.
         # Only the footer watcher clears a wait that it detected.
         if previous not in ("approval", "question") or probed == "1":

@@ -275,9 +275,26 @@ for agent in Claude Codex Antigravity; do
   esac
   DOTFILES_CODEX_PANE="$pane" hook "$agent" question '{}'
   check "$agent question shows ?" '[[ "$(t display -p -t "$pane" "#{E:@agent_mark}")" == *"?"* ]]'
+  if [[ "$agent" == Codex ]]; then
+    DOTFILES_CODEX_PANE="$pane" hook Codex approval '{}'
+    check "Codex automatic review preserves an open question" '[[ "$(t display -p -t "$pane" "#{@agent_state}")" == question ]]'
+  fi
   DOTFILES_CODEX_PANE="$pane" hook "$agent" resume '{}'
   check "$agent resumes after an answer" '[[ "$(t display -p -t "$pane" "#{@agent_state}")" == running ]]'
   DOTFILES_CODEX_PANE="$pane" hook "$agent" approval '{}'
+  if [[ "$agent" == Codex ]]; then
+    check "Codex permission hook alone keeps spinning" '[[ "$(t display -p -t "$pane" "#{@agent_state}")" == running ]]'
+    # No attached client on this server. Replay the spinner's approval observation.
+    TMUX="$(t display -p '#{socket_path}'),0,0" python3 -B - "$REPO/scripts" "$pane" <<'PY'
+import runpy, sys
+from pathlib import Path
+scripts = Path(sys.argv[1])
+tab = runpy.run_path(str(scripts / "agent-tab.py"))
+screen = (scripts / "fixtures/screens/codex-approval.txt").read_text().split("\n", 1)[1]
+event = tab["screen_event"](tab["prepare_footer"](screen), "Codex")
+tab["handle"](sys.argv[2], "Codex", event, {}, probe="running")
+PY
+  fi
   check "$agent approval shows !" '[[ "$(t display -p -t "$pane" "#{E:@agent_mark}")" == *"!"* ]]'
   DOTFILES_CODEX_PANE="$pane" hook "$agent" stop '{}'
   check "$agent unread completion shows ✓" '[[ "$(t display -p -t "$pane" "#{E:@agent_mark}")" == *"✓"* ]]'
@@ -286,16 +303,53 @@ done
 check_footers() {
   python3 -B - "$REPO/scripts/agent-tab.py" <<'PY'
 import runpy, sys
-detect = runpy.run_path(sys.argv[1])["screen_event"]
+from pathlib import Path
+agent_tab = runpy.run_path(sys.argv[1])
+prepare = agent_tab["prepare_footer"]
+def detect(text, agent):
+    return agent_tab["screen_event"](prepare(text), agent)
+
+assert prepare("old\n" + "Busy\n\n" * 14) == "\n".join(["busy"] * 14)
 for count in ("1 question", "1 question · 10s", "2 questions"):
     footer = f"• working (esc to interrupt)\n• queued follow-up inputs\n  ? {count}\n    ⇧← to answer"
     assert detect(footer, "Codex") == "question"
 assert detect("what is your favorite color?\n? for shortcuts", "Codex") == ""
 assert detect("• queued follow-up inputs\n  1 message", "Codex") == ""
+assert detect("Reviewing command (3s • esc to interrupt)\n› Ask Codex to do anything", "Codex") == ""
+assert detect("› 1. Select model\n  Press enter to confirm or esc to cancel", "Codex") == ""
+assert detect("› 1. Yes, proceed (y)\n  Press enter to confirm or esc to cancel\n› Ask Codex", "Codex") == ""
+assert detect("  1. Yes, proceed (y)\n› 2. No, continue without running it (d)\n"
+              "  Press enter to confirm or esc to cancel or o to open thread", "Codex") == "approval"
 assert detect("allow for this task", "Antigravity") == "approval"
+assert detect("You've hit your usage limit\n─────\n>", "Codex") == "error"
+assert detect("You've hit your usage limit\nWorking (Esc to interrupt)", "Codex") == ""
+
+quiet = {}
+def stopped(text):
+    return agent_tab["stopped"]("%1", "Claude", quiet, prepare(text))
+
+assert not stopped("Ready")
+assert not stopped("Esc to interrupt")
+assert not stopped("Ready")
+assert not stopped("Esc to cancel")
+assert not stopped("Ready")
+assert stopped("Ready")
+
+# Throwaway sessions with Antigravity 1.5.32 and Codex 0.178.0.
+screens = Path(sys.argv[1]).parent / "fixtures" / "screens"
+failures = []
+fixtures = sorted(screens.glob("*.txt"))
+assert fixtures, "Missing agent screen fixtures"
+for path in fixtures:
+    header, text = path.read_text().split("\n", 1)
+    agent = path.name.split("-", 1)[0].capitalize()
+    actual = detect(text, agent) or "none"
+    if header != f"# expect: {actual}":
+        failures.append(f"{path.name}: {header}, got {actual}")
+assert not failures, "\n".join(failures)
 PY
 }
-check "queued questions and permission prompts are distinct from ordinary output" check_footers
+check "agent screen prompts, errors and idle detection" check_footers
 
 echo "=== shell commands ==="
 sh_win=$(t new-window -d -P -F '#{window_id}' -t main: -c "$TMP/shell")
