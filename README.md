@@ -55,14 +55,12 @@ The installer manages the following files.
 | File | Symlink target | Notes |
 |------|---------------|-------|
 | `~/.claude/settings.json` | `claude/settings.json` | Hooks config |
-| `~/.claude/CLAUDE.md` | `claude/CLAUDE.md` | Global instructions |
+| `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/AGENTS.md` | `agents/AGENTS.md` | Shared global instructions for Claude, Codex and Antigravity |
 | `~/.codex/hooks.json` | `codex/hooks.json` | Hooks config |
 | `~/.codex/config.toml` | `codex/config.toml` | Model, features, trust levels, MCP servers |
-| `~/.codex/AGENTS.md` | `codex/AGENTS.md` | Global Codex instructions |
 | `~/.codex/rules/` | `codex/rules/` | Auto-allow rules for Codex |
 | `~/.gemini/config/hooks.json` | `gemini/antigravity-hooks.json` | Antigravity CLI tab hooks |
 | `~/.gemini/settings.json` | `gemini/settings.json` | Legacy Gemini CLI settings |
-| `~/.gemini/GEMINI.md` | `gemini/GEMINI.md` | Global instructions |
 | `~/.gemini/hooks/` | `gemini/hooks/` | Gemini shell-command rewrite hook |
 
 **Conversation restore**

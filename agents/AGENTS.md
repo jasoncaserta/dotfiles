@@ -1,4 +1,4 @@
-# Global Claude Code Rules
+# Global Agent Rules
 
 ## Effort
 
