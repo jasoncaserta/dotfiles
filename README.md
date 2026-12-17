@@ -34,7 +34,8 @@ Launch `claude`, `codex`, or `agy` in its own tmux tab. On this Mac `gemini` als
 | Tab | Meaning |
 |-----|---------|
 | Rotating blue arc | Working |
-| Amber ! or ? | Waiting for approval or an answer |
+| Amber ? | A question needs an answer, including a queued Codex question |
+| Amber ! | A permission request needs a decision |
 | Green ✓ | Finished and unread |
 | Red × | Turn failed |
 | Logo and title only | Idle |

@@ -214,9 +214,9 @@ check "saves with conversations are kept" '(( agent_saves >= 3 ))'
 check "shell-only saves are pruned" '! ls "$dir"/tabs-9?.json >/dev/null 2>&1'
 
 echo "=== agent hooks ==="
+t set -g @agent_quiet 1  # Keep test alerts off the desktop.
 w=$(window_of "$U3")
 pane=$(t display -p -t "$w" '#{pane_id}')
-t set -w -t "$w" @agent_quiet 1   # No desktop notifications from the test.
 hook() {  # hook AGENT EVENT JSON
   echo "$3" | TMUX="$(t display -p '#{socket_path}'),0,0" TMUX_PANE="$pane" \
     python3 "$REPO/scripts/agent-tab.py" "$1" "$2"
@@ -251,6 +251,37 @@ check "a background Claude whose ID changed finds its tab by folder" \
 no_pane_hook Claude approval "{\"session_id\": \"$U4\", \"tool_name\": \"AskUserQuestion\"}"
 check "Claude's permission request for a question shows ?" \
   '[[ "$(t display -p -t "$claude_pane" "#{@agent_state}")" == question ]]'
+
+echo "=== tab indicators ==="
+for agent in Claude Codex Antigravity; do
+  case "$agent" in
+    Claude) pane=$claude_pane ;;
+    Codex) pane=$(t display -p -t "$(window_of "$U2")" '#{pane_id}') ;;
+    Antigravity) pane=$(t display -p -t "$(window_of "$U3")" '#{pane_id}') ;;
+  esac
+  DOTFILES_CODEX_PANE="$pane" hook "$agent" question '{}'
+  check "$agent question shows ?" '[[ "$(t display -p -t "$pane" "#{E:@agent_mark}")" == *"?"* ]]'
+  DOTFILES_CODEX_PANE="$pane" hook "$agent" resume '{}'
+  check "$agent resumes after an answer" '[[ "$(t display -p -t "$pane" "#{@agent_state}")" == running ]]'
+  DOTFILES_CODEX_PANE="$pane" hook "$agent" approval '{}'
+  check "$agent approval shows !" '[[ "$(t display -p -t "$pane" "#{E:@agent_mark}")" == *"!"* ]]'
+  DOTFILES_CODEX_PANE="$pane" hook "$agent" stop '{}'
+  check "$agent unread completion shows ✓" '[[ "$(t display -p -t "$pane" "#{E:@agent_mark}")" == *"✓"* ]]'
+done
+
+check_footers() {
+  python3 -B - "$REPO/scripts/agent-tab.py" <<'PY'
+import runpy, sys
+detect = runpy.run_path(sys.argv[1])["screen_event"]
+for count in ("1 question", "1 question · 10s", "2 questions"):
+    footer = f"• working (esc to interrupt)\n• queued follow-up inputs\n  ? {count}\n    ⇧← to answer"
+    assert detect(footer, "Codex") == "question"
+assert detect("what is your favorite color?\n? for shortcuts", "Codex") == ""
+assert detect("• queued follow-up inputs\n  1 message", "Codex") == ""
+assert detect("allow for this task", "Antigravity") == "approval"
+PY
+}
+check "queued questions and permission prompts are distinct from ordinary output" check_footers
 
 echo
 if (( FAILED )); then echo "FAILED"; exit 1; fi

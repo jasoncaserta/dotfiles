@@ -109,12 +109,16 @@ def screen_footer(pane):
     return "\n".join(lines[-14:]).lower()
 
 
-def screen_event(pane, agent):
-    # Hooks come first. Read the visible footer only for what a CLI has no hook
-    # for: Codex reports approvals and questions, Antigravity reports neither.
-    footer = screen_footer(pane)
+def screen_event(footer, agent):
+    # Codex can keep working after the async question tool has returned.
+    # Match the queue UI, never a question mark in the conversation.
+    if agent == "Codex" and re.search(
+            r"(?m)^[ \t•·]*queued follow-up inputs[ \t]*\n"
+            r"[ \t]*\?[ \t]+[1-9]\d* questions?\b[^\n]*\n"
+            r"[ \t]*\S+ to answer\b", footer):
+        return "question"
     if agent == "Antigravity" and re.search(r"(?:would you like to (?:run|allow|apply)|approval required|"
-                 r"allow (?:once|this time)|always (?:allow|proceed)|permission required)", footer):
+                 r"allow (?:once|this time|for this task)|always (?:allow|proceed)|permission required)", footer):
         return "approval"
     if agent == "Antigravity" and re.search(r"(?:enter to (?:submit|select)|esc to cancel).*(?:tab to|arrow keys|skip question)", footer):
         return "question"
@@ -126,23 +130,15 @@ def screen_event(pane, agent):
     return ""
 
 
-def interrupted(pane):
-    # Esc fires no Stop hook in any CLI. Trust the notice only once the
-    # busy hint ("esc to interrupt" / "esc to cancel") is gone.
-    footer = screen_footer(pane)
-    return (re.search(r"interrupted · what should .+ do instead|conversation interrupted", footer)
-            is not None and not re.search(r"esc to (?:interrupt|cancel)", footer))
-
-
-def stopped(pane, agent, quiet):
+def stopped(pane, agent, quiet, footer):
     # Claude shows "esc to interrupt" while it works and "esc to cancel" on its
     # prompts. Neither, twice in a row, means it stopped without a hook:
     # Esc, a declined question or a denied permission.
-    if agent != "Claude":
-        return interrupted(pane)
-    if re.search(r"esc to (?:interrupt|cancel)", screen_footer(pane)):
+    if re.search(r"esc to (?:interrupt|cancel)", footer):
         quiet.pop(pane, None)
         return False
+    if agent != "Claude":
+        return re.search(r"interrupted · what should .+ do instead|conversation interrupted", footer) is not None
     quiet[pane] = quiet.get(pane, 0) + 1
     return quiet[pane] >= 2
 
@@ -174,16 +170,17 @@ def spin():
                         continue
                     pane, agent, state, probed, since = row.split()
                     try:
+                        footer = screen_footer(pane)
                         # A new turn starts before its busy hint is drawn, while the
                         # last turn's "Interrupted" notice is still on screen.
-                        if time.time() - float(since) > 3 and stopped(pane, agent, quiet):
+                        if time.time() - float(since) > 3 and stopped(pane, agent, quiet, footer):
                             handle(pane, agent, "idle", {}, probe=state)
                             quiet.pop(pane, None)
                             continue
                         # Read the screen only for waits it set itself, never a hook's.
                         if agent == "Claude" or (state != "running" and probed != "1"):
                             continue
-                        detected = screen_event(pane, agent)
+                        detected = screen_event(footer, agent)
                         if detected != state and (detected or state != "running"):
                             handle(pane, agent, detected or "running", {}, probe=state)
                     except subprocess.CalledProcessError:
@@ -254,15 +251,17 @@ def handle(pane, agent, event, data, probe=None):
             name_resumed(pane, agent, session, data)
         return
     info = tmux("display-message", "-p", "-t", pane,
-                "#{window_id}|#{@agent_state}|#{@agent_quiet}|#{window_name}")
+                "#{window_id}|#{@agent_state}|#{@agent_quiet}|#{@agent_probe}|#{window_name}")
     if not info:
         return
-    win, previous, quiet, name = info.split("|", 3)
+    win, previous, quiet, probed, name = info.split("|", 4)
     if probe and previous != probe:
         return
     state = event
     if event == "resume":
-        if previous not in ("approval", "question"):
+        # An unrelated tool can finish while the queued question is still open.
+        # Only the footer watcher clears a wait that it detected.
+        if previous not in ("approval", "question") or probed == "1":
             return
         state = "running"
     elif event == "stop":

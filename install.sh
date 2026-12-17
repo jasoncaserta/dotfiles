@@ -62,7 +62,7 @@ merge_settings_json() {
 
   skipped_keys=$(jq -rn --slurpfile d "$dst" --slurpfile s "$src" '
     [($s[0] | keys[]) |
-      select(. != "mcpServers" and . != "hooks" and . != "permissions") |
+      select(. != "mcpServers" and . != "hooks" and . != "permissions" and . != "dotfiles-tabs") |
       select($d[0][.] != null and $d[0][.] != $s[0][.])
     ] | join(", ")
   ')
@@ -80,7 +80,9 @@ merge_settings_json() {
     .[0] as $dst | .[1] as $src |
     reduce ($src | keys[]) as $k (
       $dst;
-      if ($k == "mcpServers" or $k == "hooks" or $k == "permissions") then . else
+      if ($k == "dotfiles-tabs") then
+        .[$k] = ((.[$k] // {}) | merge_agent_hooks("antigravity"; $src[$k]))
+      elif ($k == "mcpServers" or $k == "hooks" or $k == "permissions") then . else
         if .[$k] == null then .[$k] = $src[$k] else . end
       end
     ) |
