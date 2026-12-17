@@ -11,26 +11,25 @@ pane_archive=''
 original_resurrect_dir=''
 bootstrapped_session=''
 _was_running=0
-queued_claude_enter_targets=''
+queued_agent_enter_targets=''
 
 # shellcheck source=_tmux-save-common.sh
 source "$(dirname "$0")/_tmux-save-common.sh"
 
 _restore_agent_command() {
-  case "$1" in
-    claude) printf '%s\n' 'DOTFILES_RESTORE=1 claude' ;;
-    codex)  printf '%s\n' 'DOTFILES_RESTORE=1 codex' ;;
-    gemini) printf '%s\n' 'DOTFILES_RESTORE=1 gemini' ;;
+  local agent="$1" id="${2:-}" flag
+  case "$agent" in
+    codex) flag=resume ;;
+    claude) flag=--resume ;;
+    agy|gemini) flag=--conversation ;;
+    *) return 1 ;;
   esac
-}
-
-_live_agent_kind() {
-  local pane_target="$1"
-  local pane_cmd pane_title window_name
-  pane_cmd="$(tmux display-message -p -t "$pane_target" '#{pane_current_command}' 2>/dev/null || printf '')"
-  pane_title="$(tmux display-message -p -t "$pane_target" '#{pane_title}' 2>/dev/null || printf '')"
-  window_name="$(tmux display-message -p -t "${pane_target%.*}" '#{window_name}' 2>/dev/null || printf '')"
-  _snapshot_agent_kind "$pane_cmd" "$pane_title" "$window_name"
+  # Construct only known commands, never execute raw snapshot text.
+  if [[ "$id" =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]]; then
+    printf 'DOTFILES_RESTORE=resume %s %s %s\n' "$agent" "$flag" "$id"
+  else
+    printf 'DOTFILES_RESTORE=1 %s\n' "$agent"
+  fi
 }
 
 _pane_size() {
@@ -44,7 +43,7 @@ _wait_for_shell_and_stable_size() {
   local waited=0 pane_cmd='' size='' stable_size='' stable_count=0
 
   # Poll every 100 ms and require 4 consecutive identical size samples before
-  # launching Claude. This effectively waits for ~400 ms of stable geometry so
+  # launching the agent. This effectively waits for ~400 ms of stable geometry so
   # we don't start the TUI while tmux is still resizing the restored pane.
   while (( waited < max_wait_ticks )); do
     pane_cmd="$(tmux display-message -p -t "$pane_target" '#{pane_current_command}' 2>/dev/null || printf '')"
@@ -61,7 +60,7 @@ _wait_for_shell_and_stable_size() {
           return 0
         fi
         ;;
-      codex*|claude*|gemini*|python*|Python)
+      codex*|claude*|gemini*|agy*|python*|Python)
         return 1
         ;;
       *)
@@ -75,21 +74,21 @@ _wait_for_shell_and_stable_size() {
   return 1
 }
 
-_queue_claude_enter_target() {
+_queue_agent_enter_target() {
   local pane_target="$1"
   [[ -n "$pane_target" ]] || return 0
-  if [[ -z "$queued_claude_enter_targets" ]]; then
-    queued_claude_enter_targets="$pane_target"
+  if [[ -z "$queued_agent_enter_targets" ]]; then
+    queued_agent_enter_targets="$pane_target"
   else
-    queued_claude_enter_targets+=$'\n'"$pane_target"
+    queued_agent_enter_targets+=$'\n'"$pane_target"
   fi
 }
 
-_run_queued_claude_enters() {
-  local queued_targets="$queued_claude_enter_targets"
+_run_queued_agent_enters() {
+  local queued_targets="$queued_agent_enter_targets"
 
   [[ -n "$queued_targets" ]] || return 0
-  queued_claude_enter_targets=''
+  queued_agent_enter_targets=''
 
   (
     local original_pane='' pane_target='' has_clients=0 target_client='' waited=0
@@ -174,9 +173,31 @@ if [[ -f "$restore_file" ]]; then
 
   tmp_restore_dir="$(mktemp -d)"
   tmp_file="$tmp_restore_dir/last"
-  awk '
+  # Give resurrect only the layout for agent panes. The launch plan below
+  # handles both fresh and existing panes, once their shells are ready.
+  : > "$tmp_restore_dir/agents"
+  awk -v plan="$tmp_restore_dir/agents" '
     BEGIN { FS = "\t"; OFS = "\t" }
-    /^(pane|window|grouped_session)\t/ { print; next }
+    /^pane\t/ && seen[$1,$2,$3,$6]++ { next }
+    /^window\t/ && seen[$1,$2,$3]++ { next }
+    /^pane\t/ {
+      split(substr($11, 2), cmd, " ")
+      cli = $10
+      if (cli == "codex-aarch64-a") cli = "codex"
+      if (cli !~ /^(claude|codex|gemini|agy)$/) cli = cmd[1]
+      if ($7 == "✳ Claude Code" || $11 ~ /claude-preserve-scrollback\.py/) cli = "claude"
+      if (cli ~ /^(claude|codex|gemini|agy)$/) {
+        if (cli == "gemini" && cmd[1] == "agy") cli = "agy"
+        id = ""
+        if (cmd[1] == cli && ((cli == "claude" && cmd[2] == "--resume") ||
+            (cli == "codex" && cmd[2] == "resume") ||
+            (cli == "agy" && cmd[2] == "--conversation"))) id = cmd[3]
+        print $2 ":" $3 "." $6, cli, id > plan
+        $11 = ":"
+      }
+      print
+      next
+    }
     /^state\t/ {
       if ($2 != "" && $2 != ":" && $3 != "" && $3 != ":") {
         print
@@ -215,15 +236,16 @@ fi
 # doesn't enter "restore from scratch" mode (which would also overwrite the
 # zsh window).
 if [[ "$_was_running" -eq 1 && -n "$tmp_file" && -f "$tmp_file" ]]; then
-  while IFS=$'\t' read -r _lt _sess _win _wa _wf _pi _pt _dir _pa _pcmd _pfull; do
-    case "${_pfull#:}" in
-      codex*|claude*|gemini*)
-        _pane_pid="$(tmux display-message -p -t "${_sess}:${_win}.${_pi}" '#{pane_pid}' 2>/dev/null || printf '')"
-        [[ -n "$_pane_pid" ]] && pkill -P "$_pane_pid" 2>/dev/null || true
-        ;;
+  while IFS=$'\t' read -r _pane_target _agent _id; do
+    _current="$(tmux display-message -p -t "$_pane_target" '#{pane_current_command}:#{@agent_session}' 2>/dev/null || true)"
+    [[ -n "$_id" && "${_current#*:}" == "$_id" ]] && continue
+    case "${_current%%:*}" in
+      claude|codex|codex-aarch64-a|agy|gemini) ;;
+      *) continue ;;
     esac
-  done < <(grep $'^pane\t' "$tmp_file")
-  unset _lt _sess _win _wa _wf _pi _pt _dir _pa _pcmd _pfull _pane_pid
+    _pane_pid="$(tmux display-message -p -t "$_pane_target" '#{pane_pid}' 2>/dev/null || true)"
+    [[ -n "$_pane_pid" ]] && pkill -P "$_pane_pid" 2>/dev/null || true
+  done < "$tmp_restore_dir/agents"
 fi
 
 _run_tmux_script_quiet "$plugin_restore" "$@" \
@@ -247,98 +269,30 @@ if [[ -n "$tmp_file" && -f "$tmp_file" ]]; then
     tmux set-window-option -q -t "${_sess}:${_win}" @dotfiles_restore_keep_name 1 2>/dev/null || true
   done < <(awk 'BEGIN { FS="\t" } /^window\t/ { print $1 "\t" $2 "\t" $3 "\t" $4 }' "$tmp_file")
   unset _lt _sess _win _wname _rest
+
+  # The drawer can restore before a client attaches. In that case resurrect's
+  # switch-client cannot select the saved window, so select it on main directly.
+  saved_window=$(awk -F '\t' '$1 == "window" && $2 == "main" && $5 == 1 { print $3; exit }' "$tmp_file")
+  if [[ "$saved_window" =~ ^[0-9]+$ ]]; then
+    tmux select-window -t "main:$saved_window" 2>/dev/null || true
+  fi
 fi
 
-# When the session was already running, resurrect marks existing panes as
-# "existing" and skips sending restore commands to them. Send them ourselves.
-if [[ "$_was_running" -eq 1 && -n "$tmp_file" && -f "$tmp_file" ]]; then
-  while IFS=$'\t' read -r _lt _sess _win _wa _wf _pi _pt _dir _pa _pcmd _pfull; do
-    _window_name="$(tmux display-message -p -t "${_sess}:${_win}" '#{window_name}' 2>/dev/null || printf '')"
-    _agent="$(_snapshot_agent_kind "${_pfull#:}" "$_pt" "$_window_name")"
-    [[ -n "$_agent" ]] || continue
-    # Wait up to 5 s for the pane to reach a shell, then launch the restored
-    # agent through the user's normal shell wrapper.
-    _pane_target="${_sess}:${_win}.${_pi}"
+if [[ -n "$tmp_restore_dir" ]]; then
+  while IFS=$'\t' read -r _pane_target _agent _id; do
+    _restore_cmd="$(_restore_agent_command "$_agent" "$_id")"
     tmux set-option -pt "$_pane_target" scroll-on-clear on 2>/dev/null || true
-    if [[ "$_agent" == "claude" || "$_agent" == "gemini" ]]; then
+    if [[ "$_agent" != codex ]]; then
       tmux set-option -pt "$_pane_target" alternate-screen off 2>/dev/null || true
-      if _wait_for_shell_and_stable_size "$_pane_target" 120; then
-        _restore_cmd="$(_restore_agent_command "$_agent")"
-        [[ -n "$_restore_cmd" ]] && tmux send-keys -t "$_pane_target" C-c 2>/dev/null || true
-        if [[ -n "$_restore_cmd" ]]; then
-          tmux send-keys -t "$_pane_target" "$_restore_cmd" 2>/dev/null || true
-          _queue_claude_enter_target "$_pane_target"
-        fi
-      fi
-    else
-      _waited=0
-      while (( _waited < 50 )); do
-        _pane_cmd="$(tmux display-message -p -t "$_pane_target" '#{pane_current_command}' 2>/dev/null || printf '')"
-        case "$_pane_cmd" in
-          zsh|bash|sh|'')
-            _restore_cmd="$(_restore_agent_command "$_agent")"
-            [[ -n "$_restore_cmd" ]] || break
-            tmux send-keys -t "$_pane_target" "$_restore_cmd" Enter 2>/dev/null || true
-            break
-            ;;
-          codex*|claude*|gemini*)
-            break  # agent already running
-            ;;
-        esac
-        sleep 0.1
-        _waited=$(( _waited + 1 ))
-      done
     fi
-  done < <(grep $'^pane\t' "$tmp_file")
-  _run_queued_claude_enters
-  unset _lt _sess _win _wa _wf _pi _pt _dir _pa _pcmd _pfull _agent _pane_cmd _restore_cmd _window_name _waited _pane_target
-fi
-
-if [[ "$_was_running" -eq 0 && -n "$tmp_file" && -f "$tmp_file" ]]; then
-  while IFS=$'\t' read -r _lt _sess _win _wa _wf _pi _pt _dir _pa _pcmd _pfull; do
-    _window_name="$(tmux display-message -p -t "${_sess}:${_win}" '#{window_name}' 2>/dev/null || printf '')"
-    _agent="$(_snapshot_agent_kind "${_pfull#:}" "$_pt" "$_window_name")"
-    [[ -n "$_agent" ]] || continue
-    _pane_target="${_sess}:${_win}.${_pi}"
-    tmux set-option -pt "$_pane_target" scroll-on-clear on 2>/dev/null || true
-    if [[ "$_agent" == "claude" || "$_agent" == "gemini" ]]; then
-      tmux set-option -pt "$_pane_target" alternate-screen off 2>/dev/null || true
-      if _wait_for_shell_and_stable_size "$_pane_target" 160; then
-        _restore_cmd="$(_restore_agent_command "$_agent")"
-        [[ -n "$_restore_cmd" ]] && tmux send-keys -t "$_pane_target" C-c 2>/dev/null || true
-        if [[ -n "$_restore_cmd" ]]; then
-          tmux send-keys -t "$_pane_target" "$_restore_cmd" 2>/dev/null || true
-          _queue_claude_enter_target "$_pane_target"
-        fi
-      fi
+    _wait_for_shell_and_stable_size "$_pane_target" 160 || continue
+    tmux send-keys -t "$_pane_target" C-c 2>/dev/null || continue
+    tmux send-keys -t "$_pane_target" -l "$_restore_cmd" 2>/dev/null || continue
+    if [[ "$_agent" == codex ]]; then
+      tmux send-keys -t "$_pane_target" Enter
     else
-      _waited=0
-      while (( _waited < 80 )); do
-        _live_agent="$(_live_agent_kind "$_pane_target")"
-        if [[ "$_live_agent" == "$_agent" ]]; then
-          break
-        fi
-        _pane_cmd="$(tmux display-message -p -t "$_pane_target" '#{pane_current_command}' 2>/dev/null || printf '')"
-        case "$_pane_cmd" in
-          codex*|claude*|gemini*|python*|Python)
-            if [[ "$(_live_agent_kind "$_pane_target")" == "$_agent" ]]; then
-              break
-            fi
-            ;;
-          zsh|bash|sh|'')
-            if (( _waited >= 79 )); then
-              _restore_cmd="$(_restore_agent_command "$_agent")"
-              [[ -n "$_restore_cmd" ]] || break
-              tmux send-keys -t "$_pane_target" "$_restore_cmd" Enter 2>/dev/null || true
-              break
-            fi
-            ;;
-        esac
-        sleep 0.1
-        _waited=$(( _waited + 1 ))
-      done
+      _queue_agent_enter_target "$_pane_target"
     fi
-  done < <(grep $'^pane\t' "$tmp_file")
-  _run_queued_claude_enters
-  unset _lt _sess _win _wa _wf _pi _pt _dir _pa _pcmd _pfull _agent _live_agent _pane_cmd _restore_cmd _window_name _waited _pane_target
+  done < "$tmp_restore_dir/agents"
+  _run_queued_agent_enters
 fi

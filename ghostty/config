@@ -6,6 +6,7 @@ working-directory = ~/Projects
 theme = "Broadcast"
 window-theme = dark
 font-family = "JetBrainsMono Nerd Font Mono"
+font-codepoint-map = U+F5000-U+F5012=Dotfiles Agent Tabs
 font-size = 16
 window-padding-x = 10
 window-padding-y = 10

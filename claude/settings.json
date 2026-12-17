@@ -37,7 +37,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -n \"$TMUX_PANE\" ] && tmux set-option -wu -t \"$TMUX_PANE\" @needs_attention 2>/dev/null; tmux refresh-client -S 2>/dev/null || true"
+            "command": "\"$HOME/.notify.sh\" --agent Claude running"
           }
         ]
       }
@@ -48,7 +48,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -n \"$TMUX_PANE\" ] && { printf '\\a'; $HOME/.notify.sh \"Claude\" \"needs attention\" \"$TMUX_PANE\"; } || true"
+            "command": "\"$HOME/.notify.sh\" --agent Claude question"
           }
         ]
       },
@@ -67,7 +67,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -n \"$TMUX_PANE\" ] && tmux set-option -wu -t \"$TMUX_PANE\" @needs_attention 2>/dev/null; tmux refresh-client -S 2>/dev/null || true"
+            "command": "\"$HOME/.notify.sh\" --agent Claude resume"
           }
         ]
       }
@@ -77,7 +77,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -n \"$TMUX_PANE\" ] && { printf '\\a'; $HOME/.notify.sh \"Claude\" \"done!\" \"$TMUX_PANE\"; } || true"
+            "command": "\"$HOME/.notify.sh\" --agent Claude stop"
           }
         ]
       }
@@ -87,7 +87,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -n \"$TMUX_PANE\" ] && { printf '\\a'; $HOME/.notify.sh \"Claude\" \"hit an error :(\" \"$TMUX_PANE\"; } || true"
+            "command": "\"$HOME/.notify.sh\" --agent Claude error"
           }
         ]
       }
@@ -97,7 +97,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -n \"$TMUX_PANE\" ] && { printf '\\a'; $HOME/.notify.sh \"Claude\" \"needs attention\" \"$TMUX_PANE\"; } || true"
+            "command": "\"$HOME/.notify.sh\" --agent Claude approval"
           }
         ]
       }
@@ -107,7 +107,17 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -n \"$TMUX_PANE\" ] && { printf '\\a'; $HOME/.notify.sh \"Claude\" \"needs attention\" \"$TMUX_PANE\"; } || true"
+            "command": "\"$HOME/.notify.sh\" --agent Claude question"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.notify.sh\" --agent Claude session"
           }
         ]
       }

@@ -37,11 +37,11 @@ _tmux_save_warn() {
 }
 
 _sanitize_restore_dump() {
-  perl -ne 'print unless /tmux-restore-agent-session\.sh(?:["[:space:]]+)(?:codex|claude|gemini)\b|TMUX_RESTORE_KEEP_NAME=1[[:space:]]+(?:codex|claude|gemini)\b|DOTFILES_RESTORE=1[[:space:]]+(?:codex|claude|gemini)\b/'
+  perl -ne 'print unless /tmux-restore-agent-session\.sh(?:["[:space:]]+)(?:codex|claude|gemini|agy)\b|TMUX_RESTORE_KEEP_NAME=1[[:space:]]+(?:codex|claude|gemini|agy)\b|DOTFILES_RESTORE=1[[:space:]]+(?:codex|claude|gemini|agy)\b/'
 }
 
 _strip_restore_banner_only() {
-  RESTORE_BANNER_TEXT='Restored pane output above; new session starts below' perl -0pe '
+  RESTORE_BANNER_TEXT='Restored pane output above' perl -0pe '
     my $banner = $ENV{RESTORE_BANNER_TEXT};
     s/(?:\e\[[0-9;]*m)*[^\n]*\Q$banner\E[^\n]*\n?/\n/sg;
     s/\s*\z//s;
@@ -58,6 +58,9 @@ _snapshot_agent_kind() {
       ;;
     codex:*|codex-aarch64-a:*|*:*:codex*)
       printf '%s\n' 'codex'
+      ;;
+    agy:*|*:*:agy)
+      printf '%s\n' 'agy'
       ;;
     gemini:*|*:*:gemini*)
       printf '%s\n' 'gemini'
@@ -86,7 +89,7 @@ _patch_alt_screen_pane_contents_archive() {
   local archive="$HOME/.tmux/resurrect/pane_contents.tar.gz"
   [[ -f "$archive" ]] || return 0
   command -v tmux >/dev/null 2>&1 || return 0
-  local restore_banner=$'\033[0m\033[1;38;5;34m──────────────── Restored pane output above; new session starts below ────────────────\033[0m'
+  local restore_banner=$'\033[0m\033[1;38;5;34m──────────────── Restored pane output above ────────────────\033[0m'
 
   local tmpdir
   tmpdir=$(mktemp -d) || return 0
@@ -102,13 +105,13 @@ _patch_alt_screen_pane_contents_archive() {
     pane_file="$tmpdir/pane_contents/pane-${pane_id}"
     agent_kind="$(_snapshot_agent_kind "$pane_cmd" "$pane_title" "$window_name")"
     case "$agent_kind" in
-      claude|codex|gemini)
+      claude|codex|gemini|agy)
         mkdir -p "$(dirname "$pane_file")"
         primary_dump="$(tmux capture-pane -epJS -1000 -t "$pane_id" 2>/dev/null || printf '')"
         alt_dump=''
 
         case "$agent_kind" in
-          claude|gemini)
+          claude|gemini|agy)
             pane_dump="$primary_dump"
             ;;
           codex)
@@ -171,15 +174,29 @@ _filter_snapshot_to_main() {
   [[ -n "$snapshot" && -f "$snapshot" ]] || return 0
 
   tmp="$(mktemp)"
+  # Keep the conversation in column 11 of the same snapshot as its pane.
+  # Never persist arbitrary CLI arguments or infer a session from a directory.
   awk '
     BEGIN { FS = "\t"; OFS = "\t" }
+    FILENAME == ARGV[1] {
+      if ($5 ~ /^[a-fA-F0-9-]+$/ && length($5) == 36)
+        ids[$1,$2,$3,$4] = $5
+      next
+    }
+    /^pane\t/ && seen[$1,$2,$3,$6]++ { next }
+    /^window\t/ && seen[$1,$2,$3]++ { next }
+    /^state\t/ && seen[$1]++ { next }
     /^pane\t/ && $2 == "main" {
-      if ($7 == "✳ Claude Code" || $10 == "claude" || $11 ~ /claude-preserve-scrollback\.py/) {
-        $10 = "claude"
-        $11 = ":claude"
-      } else if ($10 == "gemini") {
-        $10 = "gemini"
-        $11 = ":gemini"
+      if ($7 == "✳ Claude Code" || $11 ~ /claude-preserve-scrollback\.py/) $10 = "claude"
+      if ($10 == "codex-aarch64-a") $10 = "codex"
+      if ($10 ~ /^(claude|codex|gemini|agy)$/) {
+        cli = ($10 == "gemini" ? "agy" : $10)
+        id = ids[$2,$3,$6,cli]
+        $11 = ":" $10
+        if (id != "") {
+          flag = (cli == "codex" ? "resume" : (cli == "claude" ? "--resume" : "--conversation"))
+          $11 = ":" cli " " flag " " id
+        }
       }
       print
       next
@@ -187,7 +204,7 @@ _filter_snapshot_to_main() {
     /^window\t/ && $2 == "main" { print; next }
     /^grouped_session\t/ && ($2 == "main" || $3 == "main") { print; next }
     /^state\t/ { print "state", "main", ""; next }
-  ' "$snapshot" > "$tmp"
+  ' <(tmux list-panes -a -F '#{session_name}'$'\t''#{window_index}'$'\t''#{pane_index}'$'\t''#{@agent_cli}'$'\t''#{@agent_session}') "$snapshot" > "$tmp"
   mv "$tmp" "$snapshot"
 }
 

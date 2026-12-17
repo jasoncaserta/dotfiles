@@ -1,0 +1,258 @@
+"""Translate agent lifecycle hooks into tmux window state. Never print hook output."""
+import fcntl
+import itertools
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+GENERIC = {"claude", "codex", "agy", "gemini", "antigravity", "zsh", "bash", ""}
+ALERTS = {"approval": "needs approval", "question": "has a question",
+          "error": "turn failed", "done": "finished"}
+CLI = {"Claude": "claude", "Codex": "codex", "Antigravity": "agy"}
+SESSION_ID = re.compile(r"[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}", re.ASCII)
+FILLER = set("a an the it to in on for of and with my our this that is are can could "
+             "would you please help me i want need like lets let us how do we why "
+             "there something what about just investigate check look into issue "
+             "so not isnt doesnt from when thing think still really".split())
+
+
+def tmux(*args):
+    return subprocess.check_output(["tmux", *args], text=True).rstrip("\n")
+
+
+def title(prompt):
+    # Extract a few local keywords. Don't copy pasted commands, URLs or credentials.
+    for line in prompt.splitlines():
+        line = line.strip()
+        if not line or line.startswith(("/", "<", "`", "$", "@", "#", "{", ">", "http")):
+            continue
+        if re.search(r"(?i)\b(password|token|secret|api[ _-]?key|bearer|credential)\b|=", line):
+            return ""
+        line = re.sub(r"\S*(?:[:/@\\]|\d{6}|\w{22})\S*|`[^`]*`", "", line[:512])
+        line = re.sub("[’']", "", line)
+        pr = re.search(r"(?i)\b(?:pr|pull request)\s*#?(\d+)\b", line)
+        if pr:
+            return ("Review " if "review" in line.lower() else "") + "PR " + pr[1]
+        words = [w for w in re.findall(r"[^\W_][\w-]*", line) if w.lower() not in FILLER]
+        if len(words) >= 3 and words[0].lower() in {"fix", "add", "update", "change", "make",
+                                                    "review", "modernize"}:
+            words.pop(0)
+        words = words[:3]
+        while len(words) > 1 and len(" ".join(words)) > 21:
+            words.pop()
+        result = " ".join(words)[:21]
+        if len(result) >= 3 and result.lower() not in GENERIC | {"hello", "hey", "yes", "sure", "continue", "thanks"}:
+            return result if any(c.isupper() for c in words[0]) else result[0].upper() + result[1:]
+    return ""
+
+
+def first_prompt(agent, session, data):
+    # Read the conversation's first user prompt from the CLI's local history.
+    home = Path.home()
+    if agent == "Claude":
+        path = data.get("transcript_path")
+        paths = [Path(path)] if isinstance(path, str) else list(home.glob(f".claude/projects/*/{session}.jsonl"))
+        for path in paths[:1]:
+            with open(path) as f:
+                for line in f:
+                    d = json.loads(line)
+                    if d.get("type") != "user" or d.get("isMeta"):
+                        continue
+                    content = d.get("message", {}).get("content")
+                    if isinstance(content, list):
+                        content = next((c.get("text") for c in content if c.get("type") == "text"), None)
+                    if isinstance(content, str) and not content.lstrip().startswith("<"):
+                        return content
+    elif agent == "Codex":
+        path = data.get("transcript_path")
+        paths = [Path(path)] if isinstance(path, str) else list(home.glob(f".codex/sessions/*/*/*/rollout-*-{session}.jsonl"))
+        for path in paths[:1]:
+            with open(path) as f:
+                for line in f:
+                    p = json.loads(line).get("payload") or {}
+                    if p.get("type") != "message" or p.get("role") != "user":
+                        continue
+                    for c in p.get("content") or []:
+                        text = c.get("text") or ""
+                        # Skip the AGENTS.md and environment blocks Codex injects.
+                        if c.get("type") == "input_text" and not text.lstrip().startswith(("#", "<")):
+                            return text
+    elif agent == "Antigravity":
+        with open(home / ".gemini/antigravity-cli/history.jsonl") as f:
+            for line in f:
+                d = json.loads(line)
+                if d.get("conversationId") == session and isinstance(d.get("display"), str):
+                    return d["display"]
+    return ""
+
+
+def name_resumed(pane, agent, session, data):
+    # Name tabs for conversations resumed by hand. Keep snapshot-restored names.
+    if os.environ.get("DOTFILES_RESTORE"):
+        return
+    win, name = tmux("display-message", "-p", "-t", pane, "#{window_id}|#{window_name}").split("|", 1)
+    if name.lower() not in GENERIC and data.get("source") != "resume":
+        return
+    label = title(first_prompt(agent, session, data))
+    if label and label != name:
+        tmux("rename-window", "-t", win, label)
+
+
+def screen_footer(pane):
+    # Codex pads the space above its input box with blank rows. Count text lines only.
+    lines = [line for line in tmux("capture-pane", "-p", "-t", pane).splitlines() if line.strip()]
+    return "\n".join(lines[-14:]).lower()
+
+
+def screen_event(pane):
+    # Some CLI versions have no permission or failure event. Only inspect the
+    # visible footer of an active turn, never scrollback or saved transcripts.
+    footer = screen_footer(pane)
+    if re.search(r"(?:would you like to (?:run|allow|apply)|approval required|"
+                 r"allow (?:once|this time)|always (?:allow|proceed)|permission required)", footer):
+        return "approval"
+    if re.search(r"(?:enter to (?:submit|select)|esc to cancel).*(?:tab to|arrow keys|skip question)", footer):
+        return "question"
+    # An earlier failure can stay on screen while a new turn shows its busy hint.
+    if not re.search(r"esc to (?:interrupt|cancel)", footer) and re.search(r"(?m)^\s*[■⚠✗×! ]* *(?:you.ve hit your usage limit|quota exhausted|"
+                 r"rate limit exceeded|error generating response|conversation failed|"
+                 r"unexpected status (?:401|403|429|5\d\d))", footer):
+        return "error"
+    return ""
+
+
+def interrupted(pane):
+    # Esc fires no Stop hook in any CLI. Trust the notice only once the
+    # busy hint ("esc to interrupt" / "esc to cancel") is gone.
+    footer = screen_footer(pane)
+    return (re.search(r"interrupted · what should .+ do instead|conversation interrupted", footer)
+            is not None and not re.search(r"esc to (?:interrupt|cancel)", footer))
+
+
+def spin():
+    # One clock across all running tabs. No permanent daemon or per-tab timer.
+    socket = tmux("display-message", "-p", "#{socket_path}")
+    with open(socket + ".agent-spin.lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        # Dotfiles Agent Tabs, 16 rotations of the same round-ended arc.
+        frames = itertools.cycle(map(chr, range(0xF5001, 0xF5011)))
+        poll = 0
+        while True:
+            tabs = tmux("list-windows", "-a", "-F", "#{@agent_pane} #{@agent_name} #{@agent_state}",
+                        "-f", "#{&&:#{session_attached},#{||:#{==:#{@agent_state},running},#{@agent_probe}}}",
+                        ";", "set", "-gq", "@agent_frame", next(frames))
+            if not tabs:
+                return
+            if time.monotonic() >= poll:
+                for row in tabs.splitlines():
+                    if len(row.split()) != 3:
+                        continue
+                    pane, agent, state = row.split()
+                    try:
+                        if state == "running" and interrupted(pane):
+                            handle(pane, agent, "idle", {}, probe=state)
+                            continue
+                        if agent == "Claude":
+                            continue
+                        detected = screen_event(pane)
+                        if detected != state and (detected or state != "running"):
+                            handle(pane, agent, detected or "running", {}, probe=state)
+                    except subprocess.CalledProcessError:
+                        continue  # Tab closed between list and capture.
+                poll = time.monotonic() + 1
+            time.sleep(0.065 if " running" in tabs else 1)
+
+
+def handle(pane, agent, event, data, probe=None):
+    if data.get("agent_id") or data.get("rootConversationId") not in (None, "", data.get("conversationId")):
+        return
+    session = data.get("session_id") or data.get("conversationId") or ""
+    if not isinstance(session, str) or not SESSION_ID.fullmatch(session):
+        session = ""
+    if agent == "Codex" and not probe and os.environ.get("DOTFILES_CODEX_PANE") != pane:
+        # Older/shared servers inherit an arbitrary pane. Only accept a unique
+        # session match, even when the user has switched to a different tab.
+        if not session:
+            return
+        matches = tmux("list-panes", "-a", "-F", "#{pane_id}",
+                       "-f", "#{&&:#{==:#{@agent_cli},codex},#{==:#{@agent_session}," + session + "}}").splitlines()
+        if len(matches) != 1:
+            return
+        pane = matches[0]
+    if session and not probe:
+        tmux("set", "-pq", "-t", pane, "@agent_session", session,
+             ";", "set", "-pq", "-t", pane, "@agent_cli", CLI[agent])
+    if event == "session":
+        if session and not probe:
+            name_resumed(pane, agent, session, data)
+        return
+    info = tmux("display-message", "-p", "-t", pane,
+                "#{window_id}|#{@agent_state}|#{@agent_quiet}|#{window_name}")
+    if not info:
+        return
+    win, previous, quiet, name = info.split("|", 3)
+    if probe and previous != probe:
+        return
+    state = event
+    if event == "resume":
+        if previous not in ("approval", "question"):
+            return
+        state = "running"
+    elif event == "stop":
+        reason = data.get("terminationReason") or ""
+        if reason == "USER_CANCELED":
+            state = "idle"
+        elif data.get("error") or reason.startswith(("ERROR", "MAX_")):
+            state = "error"
+        else:
+            # A completed reply can end in '?' without blocking on user input.
+            state = "done"
+
+    if event == "running" and name.lower() in GENERIC:
+        prompt = data.get("prompt") or data.get("lastUserInput")
+        label = title(prompt) if isinstance(prompt, str) else ""
+        if label:
+            tmux("rename-window", "-t", win, label)
+    if state == previous:
+        return
+    visible = any(row.startswith(pane + " ") and "focused" in row.split(" ", 1)[1].split(",")
+                  for row in tmux("list-clients", "-F", "#{pane_id} #{client_flags}").splitlines())
+    if state == "done" and visible:
+        state = "idle"
+    tmux("set", "-wq", "-t", win, "@agent_state", state,
+         ";", "set", "-wq", "-t", win, "@agent_pane", pane,
+         ";", "set", "-wq", "-t", win, "@agent_name", agent,
+         ";", "set", "-wq", "-t", win, "@agent_probe",
+         "1" if probe and state in ("question", "approval") else "0",
+         ";", "set", "-wuq", "-t", win, "@needs_attention")
+    if state == "running" and not probe:
+        tmux("run-shell", "-b", 'python3 "$DOTFILES_DIR/scripts/agent-tab.py" spin')
+    if previous in ALERTS:
+        subprocess.run(["open", "-g", "hammerspoon://dismissNotify?winKey=" + win + "&force=1"])
+    if state in ALERTS and not visible and quiet != "1":
+        subprocess.run([str(HERE / "notify.sh"), agent, agent + " " + ALERTS[state], pane],
+                       env=dict(os.environ, AGENT_TAB_ALERT="1"))
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1:] == ["spin"]:
+            spin()
+        elif sys.argv[1:2] == ["name"] and len(sys.argv) == 4 and sys.argv[2] in CLI \
+                and SESSION_ID.fullmatch(sys.argv[3]) and re.fullmatch(r"%\d+", os.environ.get("TMUX_PANE", "")):
+            # Called by the zsh wrapper when a conversation is resumed by hand.
+            name_resumed(os.environ["TMUX_PANE"], sys.argv[2], sys.argv[3], {})
+        elif re.fullmatch(r"%\d+", os.environ.get("TMUX_PANE", "")):
+            payload = json.load(sys.stdin)
+            if isinstance(payload, dict):
+                handle(os.environ["TMUX_PANE"], sys.argv[1], sys.argv[2], payload)
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        pass  # A closed pane or missing desktop helper must never block the agent.

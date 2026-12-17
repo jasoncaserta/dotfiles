@@ -28,8 +28,8 @@ else
 fi
 
 # 3. Last save file age
+source "$SCRIPT_DIR/_tmux-save-common.sh"
 if [[ -e "$LAST" ]]; then
-  source "$SCRIPT_DIR/_tmux-save-common.sh"
   age=$(_file_age_str "$RESURRECT_DIR/$(readlink "$LAST" 2>/dev/null || echo '')")
   ok "Last resurrect save: $age"
 else
@@ -53,7 +53,7 @@ tmux show-hooks -g 2>/dev/null | grep -v '^$' || info "No global hooks set"
 # 6. Syntax-check all dotfiles shell scripts
 echo ""
 echo "=== shell syntax ==="
-for f in "$SCRIPT_DIR"/*.sh "$SCRIPT_DIR"/_*.sh "$HOME"/.zshrc "$HOME"/.zprofile; do
+for f in "$SCRIPT_DIR"/*.sh "$HOME"/.zshrc "$HOME"/.zprofile; do
   [[ -f "$f" ]] || continue
   case "$f" in
     *.zshrc|*.zprofile|*/.zshrc|*/.zprofile)

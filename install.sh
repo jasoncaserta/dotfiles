@@ -164,6 +164,30 @@ if [[ "$(uname)" != "Darwin" ]]; then
   exit 1
 fi
 
+# Antigravity uses named hook groups, separate from the legacy Gemini settings.
+install_antigravity_hooks() {
+  local src="$DOTFILES/gemini/antigravity-hooks.json" dst="$HOME/.gemini/config/hooks.json"
+  if [[ ! -e "$dst" ]]; then
+    link "$src" "$dst"
+  elif [[ ! "$src" -ef "$dst" ]]; then
+    merge_settings_json "$src" "$dst"
+  fi
+}
+
+install_tab_font() {
+  local dst="$HOME/Library/Fonts/DotfilesAgentTabs.ttf"
+  mkdir -p "$HOME/Library/Fonts"
+  if ! cmp -s "$DOTFILES/ghostty/AgentTabs.ttf" "$dst"; then
+    install -m 644 "$DOTFILES/ghostty/AgentTabs.ttf" "$dst"
+    green "  installed $dst"
+  fi
+}
+
+case "${1:-}" in
+  --agent-hooks) install_antigravity_hooks; exit 0 ;;
+  --tab-font) install_tab_font; exit 0 ;;
+esac
+
 # ── dependencies ──────────────────────────────────────────────────────────────
 
 brew_install() {
@@ -217,7 +241,7 @@ case "${1:-}" in
     role=leader
     ;;
   *)
-    red "Usage: ./install.sh [--leader]"
+    red "Usage: ./install.sh [--leader|--agent-hooks|--tab-font]"
     exit 1
     ;;
 esac
@@ -284,6 +308,8 @@ else
   # config.toml has machine-specific paths (MCP servers, project trust levels) — skip on follower
 fi
 
+install_antigravity_hooks
+install_tab_font
 ensure_git_clone "https://github.com/tmux-plugins/tpm" "$HOME/.tmux/plugins/tpm"
 
 # Write the resolved dotfiles path so tmux helpers can locate scripts at

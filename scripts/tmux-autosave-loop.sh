@@ -14,11 +14,8 @@ if [[ -z "$DOTFILES_DIR" || ! -x "$AUTOSAVE" ]]; then
   exit 1
 fi
 
-# Prevent duplicate instances
-if [[ -f "$PIDFILE" ]] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
-  exit 0
-fi
-echo "$$" > "$PIDFILE"
+# Client attach and shell startup can race. Claim the PID file atomically.
+/usr/bin/shlock -p "$$" -f "$PIDFILE" || exit 0
 trap 'rm -f "$PIDFILE"' EXIT
 
 while "$TMUX_BIN" has-session 2>/dev/null; do

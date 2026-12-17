@@ -26,29 +26,35 @@ Restore tmux? >
 If the quick terminal and a regular Ghostty window open simultaneously, both show the picker; whichever you answer first wins and the other dismisses automatically.
 
 **Status bar save times**
-The top-right of the status bar shows the age of the last auto and manual save:
-
-```
-auto: 3m ago  manual: 1h ago
-```
+The top right shows the age of the last automatic and manual saves, for example `A 12s  M 5m`.
 
 **Long-running command notifications**
 Any command taking longer than 3 seconds triggers a macOS notification via Hammerspoon when it finishes. The notification title shows the command name; clicking it opens Ghostty quick terminal and jumps to the tmux tab where it ran. Threshold is configurable via `TERMINAL_ALERT_MIN_SECONDS`.
 
-**Claude, Codex, and Gemini notifications**
-They send notifications when they need attention, finish a turn, or hit a rate/token limit. Codex notifications are limited to the hooks installed in this repo.
+**Agent tabs**
 
-| Trigger | Claude | Codex | Gemini |
-|---------|--------|-------|--------|
-| Turn done | ✓ hook (`Stop`) | ✓ hook (`Stop`) | ✓ hook (`AfterAgent`) |
-| Asks a question | ✓ hook (`PreToolUse`) | via `Stop`; no separate hook | ✓ hook (`BeforeTool`) |
-| Permission prompt | ✓ hook (`PermissionRequest`) | ✓ hook (`PermissionRequest`) | ✓ hook (`Notification`) |
-| Elicitation / MCP | ✓ hook (`Elicitation`) | ✗ | ✓ hook (`Notification`) |
-| Rate / token limit | ✓ hook (`StopFailure`) | ✗ | ✓ (handled via `AfterAgent`) |
+Launch `claude`, `codex`, or `agy` in its own tmux tab. On this Mac `gemini` also launches Antigravity. The first usable prompt supplies up to three keywords for the tab name. This runs locally without another model call. Use `Ctrl+A`, then `,` to override it. Titles appear in the status bar, snapshots, and desktop alerts, so keep sensitive details out of the first prompt.
 
-Claude's `StopFailure` hook fires on any API error (rate limit, token limit, billing, etc.) and sends **"hit an error :("**. Codex also uses `UserPromptSubmit` to clear tmux attention state when a new prompt is submitted; it does not send a notification.
+| Tab | Meaning |
+|-----|---------|
+| Rotating blue arc | Working |
+| Amber ! or ? | Waiting for approval or an answer |
+| Green ✓ | Finished and unread |
+| Red × | Turn failed |
+| Logo and title only | Idle |
 
-The `codex` shell wrapper automatically passes `-c features.hooks=true`. The installer sets up all AI tooling config:
+Hammerspoon alerts you when an agent finishes, needs input, or fails while another tab or app has focus. Click an alert to return to its tab. A focused chat only updates its status. Viewing a result clears its unread marker. A question or approval stays marked until work resumes. Toggle quiet mode for agent alerts with `Ctrl+A`, then `Shift+M`. Ordinary shell notifications are separate.
+
+The orange asterisk identifies Claude, the blue cloud identifies Codex, and the purple star identifies Antigravity. The installer copies `ghostty/AgentTabs.ttf` to the user Fonts folder. Ghostty maps only U+F5000 (the [Codex outline](https://lobehub.com/icons/codex), [MIT license](ghostty/AgentTabs-LICENSE.txt)), U+F5001–U+F5010 (the rotating arc), U+F5011 (the Claude asterisk) and U+F5012 (the Antigravity star) to that font. The asterisk and star are drawn slightly larger than the Nerd Font versions. To install just the font, run `./install.sh --tab-font` and reload Ghostty with `Cmd+Shift+,`.
+
+The shared handler in `scripts/agent-tab.py` uses Python 3 and the CLI hooks. It stores state per tmux window. For independent status, use one agent per window. During a turn, a local fallback checks the visible footer of Codex and Antigravity for prompts and failures that lack dedicated events. It discards the text immediately. Wording changes can cause missed or incorrect indicators.
+
+- Codex requires review of new or changed commands in `/hooks`. Review the entries that invoke `~/.notify.sh --agent Codex`. The unrelated Bash rewrite hook can stay disabled.
+- Inside tmux, local `codex` launches use `--no-daemon` to keep hooks tied to the launching pane. Shared-server hooks update a tab only if the conversation ID matches exactly one previously identified Codex pane. Remote and cloud launches skip the local wrapper. Use a new shell when relaunching an older Codex tab. A completed message ending in a question mark counts as a completed turn.
+- On an existing installation, `./install.sh --agent-hooks` installs just the Antigravity hook group. Check it with `agy -p /hooks`. Full installs include it automatically.
+- After updating, open fresh CLI sessions for the new hooks and new shells for the wrapper changes. Existing chats can keep running.
+
+The installer manages the following files.
 
 | File | Symlink target | Notes |
 |------|---------------|-------|
@@ -60,42 +66,26 @@ The `codex` shell wrapper automatically passes `-c features.hooks=true`. The ins
 | `~/.codex/AGENTS.md` | `codex/AGENTS.md` | Global Codex instructions |
 | `~/.codex/RTK.md` | `codex/RTK.md` | RTK usage notes loaded by Codex |
 | `~/.codex/rules/` | `codex/rules/` | Auto-allow rules for Codex |
-| `~/.gemini/settings.json` | `gemini/settings.json` | Hooks config |
+| `~/.gemini/config/hooks.json` | `gemini/antigravity-hooks.json` | Antigravity CLI tab hooks |
+| `~/.gemini/settings.json` | `gemini/settings.json` | Legacy Gemini CLI settings |
 | `~/.gemini/GEMINI.md` | `gemini/GEMINI.md` | Global instructions |
 | `~/.gemini/RTK.md` | `gemini/RTK.md` | RTK usage notes loaded by Gemini |
 | `~/.gemini/hooks/` | `gemini/hooks/` | Gemini shell-command rewrite hook |
 | `~/.gemini/policies/` | `gemini/policies/` | Auto-allow rules for Gemini |
 
-RTK is installed by Homebrew and reduces shell-output token usage. Claude and Gemini rewrite supported shell commands automatically through hooks. Codex loads `~/.codex/RTK.md`, which instructs it to prefix verbose shell commands with `rtk`. Check savings with `rtk gain`.
+RTK is installed by Homebrew and reduces shell-output token usage. Claude and legacy Gemini CLI rewrite supported shell commands automatically through hooks. Codex loads `~/.codex/RTK.md`, which instructs it to prefix verbose shell commands with `rtk`. Check savings with `rtk gain`.
 
-tmux-resurrect directly relaunches `codex` panes after restore. `claude` and `gemini` panes are restored by `scripts/tmux-restore.sh`, which stages the command and then focuses each pane briefly before sending Enter so restored scrollback remains reachable.
-Snapshots are trimmed to the `main` session after each save so old side sessions do not bloat restore time.
-Pane contents are captured on save, so restore shows prior terminal output above a banner before starting a fresh `claude`, `codex`, or `gemini` process.
-Resizing a restored Claude or Gemini pane can still make the preserved output above the banner unreachable; this appears to be part of the terminal redraw behavior rather than something tmux can reliably prevent.
+**Conversation restore**
+
+Reattaching to a running tmux server keeps the same processes. On a full restore, tmux-resurrect rebuilds the layout. The restore helper then opens the recorded conversation for each pane using `claude --resume ID`, `codex resume ID`, or `agy --conversation ID`. Two chats in the same directory can resume independently. A running turn or shell process cannot continue across a reboot.
+
+The hooks record each CLI’s conversation ID in a pane option. Automatic and manual saves include that ID with the pane in the `main` snapshot. The conversation itself stays in the provider’s local history. A snapshot without a usable ID restores scrollback and opens a fresh chat with a notice. If a saved ID no longer exists, the CLI reports the failure. Restore never guesses the most recent conversation in a directory.
+
+Resizing a restored Claude or Antigravity pane can still make the preserved output above the banner unreachable; this appears to be part of the terminal redraw behavior rather than something tmux can reliably prevent.
 Only the last 3 autosaves and last 3 manual saves are retained, along with their matching pane-content sidecars.
 
 **tmux diagnostics**
 Run `bash scripts/tmux-check.sh` to diagnose common issues in one pass — checks the tmux server, resurrect plugin, last save age, global hooks, shell script syntax, and the p10k symlink. Use this instead of manually running `tmux show-hooks`, `zsh -n`, and resurrection file inspections separately.
-
-**tmux-only notifications**
-All hooks check for `TMUX_PANE` before firing — notifications only trigger when Claude is running inside tmux (i.e. this setup). Claude launched outside tmux, such as in a [Conductor](https://conductor.build) workspace or any other context, is silently ignored since those environments have their own notification systems.
-
-**Tab attention indicator**
-When a notification fires, a 🔔 appears in the status bar for that tab and a persistent macOS notification is shown. Both clear together under the same conditions:
-
-| Event | Bell clears | Notification clears |
-|-------|-------------|---------------------|
-| Switch to the tab (keyboard or clicking the tab in the status bar) | ✓ | ✓ |
-| Switch away from the tab (notification fired while you were already on it) | ✓ | ✓ |
-| Focus any pane in the tab | ✓ | ✓ |
-| Start typing in the tab | ✓ | ✓ |
-| Click into Ghostty from another app while already on the tab | ✓ | ✓ |
-| Click the macOS notification | ✓ | ✓ (opens quick terminal and switches to the tab) |
-| Close the tab | n/a | ✓ |
-| Detach from tmux | ✓ all | ✓ all |
-
-**Tab auto-rename**
-The tab title updates to the currently running command and resets to `zsh` when it finishes.
 
 **Powerlevel10k prompt**
 A powerline-style prompt with colored segments on the left and right:
@@ -243,6 +233,7 @@ tmux prefix is `Ctrl-A`.
 | `prefix Ctrl-s` | Save tmux snapshot manually |
 | `prefix Ctrl-r` | Restore tmux snapshot manually |
 | `M-Left / M-Right` | Previous / next tab |
+| `Ctrl+A` then `Shift+M` | Toggle quiet mode for agent alerts |
 | `Middle-click status bar` | Kill clicked tab |
 
 Mouse text selection is overridden so that releasing the mouse copies to clipboard without scrolling to the bottom of the pane. Press `Escape` or `q` to exit copy mode and return to the bottom.
