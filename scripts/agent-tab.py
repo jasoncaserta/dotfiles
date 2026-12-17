@@ -207,6 +207,9 @@ def spin():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
+        # Connect only when something spins: attaching a client costs a little.
+        if not tmux("list-windows", "-a", "-F", "x", "-f", "#{m/r:^(running|approval|question)$,#{@agent_state}}"):
+            return
         control = Control()
         try:
             spin_tabs()
