@@ -7,7 +7,7 @@ restore only recreates windows and runs each provider's resume command.
   tabs.py save              Debounced save, called from hooks. Never blocks.
   tabs.py flush TOKEN       Internal: the delayed write behind `save`.
   tabs.py list              Restorable states, newest first, for the picker.
-  tabs.py preview [FILE]    The tabs in one state, for the picker's preview.
+  tabs.py preview FILE      The tabs in one state, for the picker's preview.
   tabs.py closed            A tab just closed: record its conversation now, then save.
   tabs.py restore [--fresh] [FILE]
                             Recreate tabs in session main. Skips open conversations.
@@ -250,10 +250,7 @@ LOGOS = {"claude": "\033[38;5;209m\U000F5011", "codex": "\033[38;2;78;91;255m\U0
          "agy": "\033[38;5;183m\U000F5012"}
 
 
-def preview(path=None):
-    if not path:
-        print("Start with one empty shell.")
-        return
+def preview(path):
     try:
         tabs = load(path)
     except (OSError, ValueError):
@@ -261,7 +258,7 @@ def preview(path=None):
         return
     home = str(Path.home())
     for tab in tabs:
-        logo = LOGOS.get(tab.get("cli"), "\033[2m›")
+        logo = LOGOS.get(tab.get("cli"), "\033[38;5;246m\U000F5013")
         cwd = tab.get("cwd") or ""
         cwd = "~" + cwd[len(home):] if cwd == home or cwd.startswith(home + "/") else cwd
         name = f"\033[1m{tab.get('name')}\033[22m" if tab.get("active") else tab.get("name")
@@ -366,7 +363,7 @@ if __name__ == "__main__":
             flush(args[0])
         elif command == "list":
             list_states()
-        elif command == "preview" and len(args) <= 1:
+        elif command == "preview" and len(args) == 1:
             preview(*args)
         elif command == "closed" and not args:
             closed_now()

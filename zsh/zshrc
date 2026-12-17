@@ -317,7 +317,10 @@ _prompt_tmux_restore_picker() {
   entries=("${(@f)$(python3 "$tabs_py" list 2>/dev/null)}")
   entries=(${entries:#})
   (( ${#entries[@]} == 0 )) && return 1
-  entries+=("new session"$'\t')
+  # Esc starts a new session, so only the saves are listed. With one save
+  # it's a yes or no.
+  local prompt='Restore which tabs? > ' header='enter restore · esc new session'
+  (( ${#entries[@]} == 1 )) && prompt='Restore these tabs? > ' header='enter yes · esc no, new session'
 
   # Tall enough for the longest save's tab list in the preview.
   local entry rows=${#entries[@]} n
@@ -340,8 +343,8 @@ _prompt_tmux_restore_picker() {
   watcher_pid=$!
 
   selected=$(printf '%s\n' "${entries[@]}" | fzf \
-    --prompt='Restore tabs > ' \
-    --header='enter restore · esc new session' \
+    --prompt="$prompt" \
+    --header="$header" \
     --height=$(( rows + 4 )) \
     --layout=reverse \
     --delimiter=$'\t' \

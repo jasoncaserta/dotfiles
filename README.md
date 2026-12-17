@@ -13,15 +13,15 @@ Ghostty always attaches to (or creates) a session named `main`. Works in the qui
 Tabs save as they change: when a tab opens, closes, is renamed or selected, when a shell changes folder, and when an agent starts, exits or switches conversation. Each tmux server writes its own file in `~/.local/state/dotfiles/tabs/`, and the last 5 are kept. A save waits 1.5 seconds so bursts of changes become one write, and a server that is shutting down never writes a half-closed state.
 
 **Restore picker**
-On a fresh Ghostty launch when tmux is not running, an fzf picker lists saved tab sets that include at least one agent. A save whose conversations all appear in a newer one is hidden. The panel on the right lists the highlighted save's tabs; `▸` marks the tab that was selected. Enter restores, Esc starts a new session.
+On a fresh Ghostty launch when tmux is not running, an fzf picker offers the saved tabs, with a preview panel listing each tab's icon, name and folder; `▸` marks the tab that was selected. Enter restores and Esc starts a new session:
 
 ```
-Restore tabs >                         │   Retailer timestamps    ~/Projects/pickGPU
-  enter restore · esc new session      │ ▸ Agent tab restore      ~/Projects/dotfiles
-▌ 2m ago · 5 tabs · 4 agents           │   zsh                    ~/Projects
-  3h ago · 2 tabs · 2 agents           │
-  new session                          │
+Restore these tabs? >                  │   Retailer timestamps    ~/Projects/pickGPU
+  enter yes · esc no, new session      │ ▸ Agent tab restore      ~/Projects/dotfiles
+▌ just now · 5 tabs · 4 agents         │   zsh                    ~/Projects
 ```
+
+Usually there's one save. An older one is listed too ("Restore which tabs?") when it holds conversations the newer one doesn't, for example after you started a new session and other chats. A save whose conversations all appear in a newer one is hidden.
 
 If the quick terminal and a regular Ghostty window open simultaneously, both show the picker; whichever you answer first wins and the other dismisses automatically.
 
