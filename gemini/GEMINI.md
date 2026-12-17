@@ -1,67 +1,24 @@
-# dotfiles — Gemini CLI Rules
+# Global Antigravity Rules
 
-## Effort Calibration
+## Effort
 
-- Trivial → fast, minimal reads, no overthinking
-- Mechanical → follow patterns exactly
-- Complex → verify, explore, reason carefully
+- Trivial → act fast, minimal reading
+- Mechanical → follow existing patterns exactly
+- Complex → explore, verify and reason carefully
 
-## Search Hygiene
+## Searching and reading
 
-Use `rg` (ripgrep) for searches.
+- Search with `rg`. It already skips git-ignored folders such as `node_modules/`.
+- In large files, find the relevant lines first and read those sections.
 
-Exclude noise dirs:
-node_modules/, dist/, __pycache__/, .venv/, .git/
+## Editing
 
-Pattern: rg '<pattern>' <path> --glob '!node_modules/**' --glob '!dist/**' --glob '!__pycache__/**' --glob '!.venv/**'
+- Make the smallest change that solves the problem.
+- Match the existing style and structure.
+- Don't refactor unrelated code.
 
-- List files before reading: `rg -l '<pattern>' <path>`
-- Read only necessary files/sections
-- Limit matches (e.g. -m 20)
-- Avoid unrelated context
+## Verifying
 
-## Early Exit
-
-Stop once sufficient information is found.
-
-## Large File Reads
-
-- Avoid full reads unless required
-- Locate lines first: `rg -n '<pattern>' <path>`
-- Read only needed sections
-
-## Iterative Edits
-
-- Batch changes into one pass
-- Avoid repeated read → edit cycles
-- When verifying, read only modified sections
-
-## Editing Rules
-
-- Make the smallest possible change
-- Match existing style and structure
-- Do not refactor unrelated code
-
-## Verification
-
-If behavior is unclear:
-- Search for usages
-- Read definitions
-- Confirm assumptions
-
-## Build / Lint
-
-Run only:
-- Before commit
-- When requested
-- When debugging errors
-
-## Shell Syntax Checks
-
-Use `zsh -n <file>`. Do not source.
-
-## Long Sessions
-
-When context is large and tasks are small:
-- Start a new session
-- Provide a concise state summary
+- When behavior is unclear, check usages and definitions instead of assuming.
+- After a change, run the relevant tests or checks. Skip slow full builds unless asked.
+- Syntax-check zsh files with `zsh -n <file>`. Don't source them to test.
