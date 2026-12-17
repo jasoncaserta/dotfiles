@@ -369,11 +369,10 @@ echo
 
 # ── Hammerspoon permissions ───────────────────────────────────────────────────
 
+# Hammerspoon writes its own Accessibility state when its config loads. The
+# privacy database itself can't be read without Full Disk Access.
 _hs_has_accessibility() {
-  local tcc_db="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
-  sqlite3 "$tcc_db" \
-    "SELECT allowed FROM access WHERE service='kTCCServiceAccessibility' AND client='org.hammerspoon.Hammerspoon';" \
-    2>/dev/null | grep -q '^1$'
+  [[ "$(cat "$HOME/.local/state/dotfiles/hammerspoon-accessibility" 2>/dev/null)" == true ]]
 }
 if _hs_has_accessibility; then
   yellow "  Hammerspoon Accessibility already enabled — skipping System Settings."

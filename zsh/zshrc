@@ -138,10 +138,13 @@ _tmux_run_agent() {
   shift
   # The agent reports its own turns. Exiting the CLI isn't a completed task.
   _terminal_alert_started_at=0
-  case "${DOTFILES_RESTORE:-}" in
-    resume) print -P '%F{green}Resuming saved conversation%f' ;;
-    1) print -P '%F{yellow}No conversation ID was saved for this tab. Starting a fresh chat.%f' ;;
-  esac
+  # A restore types its command into the new shell. Clear it and the
+  # scrollback so the tab opens straight into the conversation.
+  if [[ -n "${DOTFILES_RESTORE:-}" ]]; then
+    printf '\e[H\e[2J\e[3J'
+    [[ "$DOTFILES_RESTORE" == 1 ]] && \
+      print -P '%F{yellow}No conversation ID was saved for this tab. Starting a fresh chat.%f'
+  fi
   if [[ -n "${TMUX_PANE:-}" ]]; then
     win=$(tmux display-message -p -t "$TMUX_PANE" '#{window_id}' 2>/dev/null)
     if [[ -n "$win" ]]; then
@@ -260,6 +263,7 @@ Ghostty
   Ctrl+Shift+Tab   Previous tmux tab
   Cmd+T            New tmux tab
   Cmd+W            Close tmux tab
+  Cmd+Shift+T      Reopen the last closed conversation
   Cmd+Enter        Toggle fullscreen
   Cmd+Shift+Enter  Zoom current split
   Cmd+D            New split right

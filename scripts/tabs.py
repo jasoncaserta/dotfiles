@@ -8,6 +8,7 @@ restore only recreates windows and runs each provider's resume command.
   tabs.py flush TOKEN       Internal: the delayed write behind `save`.
   tabs.py list              Restorable states, newest first, for the picker.
   tabs.py restore [FILE]    Recreate tabs in session main. Skips open conversations.
+  tabs.py reopen            Reopen the most recently closed conversation (Cmd+Shift+T).
 """
 import json
 import os
@@ -20,6 +21,8 @@ from pathlib import Path
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "dotfiles/tabs"
 SESSION = "main"
 KEEP = 5
+CLOSED = STATE_DIR / "closed.json"
+CLOSED_KEEP = 20
 DELAY = 1.5
 SESSION_ID = re.compile(r"[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}", re.ASCII)
 RESUME = {"claude": "--resume", "codex": "resume", "agy": "--conversation"}
@@ -70,14 +73,58 @@ def flush(token):
     time.sleep(DELAY)
     if tmux("show", "-gv", "@tabs_save_token") != token:
         return
+    write_state()
+
+
+def write_state():
     tabs = snapshot()
     path = server_file()
     STATE_DIR.mkdir(parents=True, exist_ok=True)
+    remember_closed(path, tabs)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps({"saved": int(time.time()), "tabs": tabs}, indent=1))
     tmp.replace(path)
     for old in states()[KEEP:]:
         old.unlink(missing_ok=True)
+
+
+def remember_closed(path, tabs):
+    # Conversations in the previous save but not this one were closed, either
+    # with their tab or by exiting the CLI. Keep them, newest last, for reopen.
+    try:
+        previous = load(path)
+    except (OSError, ValueError):
+        return
+    still_open = {t.get("session") for t in tabs}
+    gone = [t for t in previous if t.get("session") and t["session"] not in still_open]
+    if not gone:
+        return
+    closed = [t for t in load_closed() if t["session"] not in {g["session"] for g in gone}]
+    closed = (closed + [dict(t, active=False) for t in gone])[-CLOSED_KEEP:]
+    CLOSED.write_text(json.dumps(closed, indent=1))
+
+
+def load_closed():
+    try:
+        return json.loads(CLOSED.read_text())
+    except (OSError, ValueError):
+        return []
+
+
+def reopen():
+    # Save now: a tab closed a moment ago may still be waiting on the delayed save.
+    write_state()
+    open_sessions = set(tmux("list-panes", "-s", "-t", "=" + SESSION, "-F", "#{@agent_session}").split()) - {""}
+    closed = load_closed()
+    while closed:
+        tab = closed.pop()
+        if tab["session"] not in open_sessions:
+            break
+    else:
+        tmux("display-message", "No closed conversations to reopen")
+        return
+    CLOSED.write_text(json.dumps(closed, indent=1))
+    tmux("select-window", "-t", open_tab(tab))
 
 
 def states():
@@ -111,10 +158,24 @@ def list_states():
 
 
 def resume_command(tab):
+    # The leading space keeps it out of shell history (HIST_IGNORE_SPACE).
     cli = tab["cli"]
     if tab.get("session"):
-        return f"DOTFILES_RESTORE=resume {cli} {RESUME[cli]} {tab['session']}"
-    return f"DOTFILES_RESTORE=1 {cli}"
+        return f" DOTFILES_RESTORE=resume {cli} {RESUME[cli]} {tab['session']}"
+    return f" DOTFILES_RESTORE=1 {cli}"
+
+
+def open_tab(tab):
+    cwd = tab.get("cwd") if os.path.isdir(tab.get("cwd") or "") else str(Path.home())
+    wid = tmux("new-window", "-d", "-P", "-F", "#{window_id}", "-t", "=" + SESSION + ":",
+               "-n", tab.get("name") or "zsh", "-c", cwd)
+    if tab.get("cli") in RESUME:
+        # Keep the saved name through the shell's first prompt.
+        tmux("set", "-wq", "-t", wid, "@dotfiles_restore_keep_name", "1")
+        # zsh reads typed input once it starts, so no readiness wait is needed.
+        tmux("send-keys", "-t", wid, "-l", resume_command(tab))
+        tmux("send-keys", "-t", wid, "Enter")
+    return wid
 
 
 def restore(path=None):
@@ -124,7 +185,6 @@ def restore(path=None):
             return
         path = candidates[0]
     tabs = load(path)
-    target = "=" + SESSION + ":"
     rows = tmux("list-panes", "-s", "-t", "=" + SESSION, "-F",
                 SEP.join(["#{window_id}", "#{@agent_session}", "#{pane_current_command}", "#{session_windows}"])).splitlines()
     open_sessions = {r.split(SEP)[1] for r in rows} - {""}
@@ -143,16 +203,8 @@ def restore(path=None):
         # unsaved chats can't be matched, so they would only duplicate.
         if not bootstrap and not tab.get("session"):
             continue
-        cwd = tab.get("cwd") if os.path.isdir(tab.get("cwd") or "") else str(Path.home())
-        wid = tmux("new-window", "-d", "-P", "-F", "#{window_id}", "-t", target,
-                   "-n", tab.get("name") or "zsh", "-c", cwd)
+        wid = open_tab(tab)
         created += 1
-        if tab.get("cli") in RESUME:
-            # Keep the saved name through the shell's first prompt.
-            tmux("set", "-wq", "-t", wid, "@dotfiles_restore_keep_name", "1")
-            # zsh reads typed input once it starts, so no readiness wait is needed.
-            tmux("send-keys", "-t", wid, "-l", resume_command(tab))
-            tmux("send-keys", "-t", wid, "Enter")
         if tab.get("active"):
             active = wid
     if bootstrap and created:
@@ -172,6 +224,8 @@ if __name__ == "__main__":
             list_states()
         elif command == "restore" and len(args) <= 1:
             restore(*args)
+        elif command == "reopen" and not args:
+            reopen()
         else:
             sys.exit(__doc__)
     except subprocess.CalledProcessError:

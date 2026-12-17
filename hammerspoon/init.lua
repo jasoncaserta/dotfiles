@@ -270,3 +270,12 @@ end)
 urlEvent.bind("dismissallnotify", function()
     dismissAllNotify()
 end)
+
+-- install.sh can't read macOS's privacy database, so report Accessibility here.
+do
+    local dir = os.getenv("HOME") .. "/.local/state/dotfiles"
+    hs.fs.mkdir(os.getenv("HOME") .. "/.local/state")
+    hs.fs.mkdir(dir)
+    local f = io.open(dir .. "/hammerspoon-accessibility", "w")
+    if f then f:write(tostring(hs.accessibilityState())); f:close() end
+end
