@@ -515,7 +515,7 @@ if command -v tmux >/dev/null 2>&1; then
 fi
 
 # pnpm
-export PNPM_HOME="/Users/jasoncaserta/Library/pnpm"
+export PNPM_HOME="$HOME/Library/pnpm"
 case ":$PATH:" in
   *":$PNPM_HOME:"*) ;;
   *) export PATH="$PNPM_HOME:$PATH" ;;
@@ -530,6 +530,6 @@ export PATH="/opt/homebrew/opt/openjdk@21/bin:$PATH"
 
 # Added by Antigravity CLI installer
 case ":$PATH:" in
-  *":/Users/jasoncaserta/.local/bin:"*) ;;
-  *) export PATH="/Users/jasoncaserta/.local/bin:$PATH" ;;
+  *":$HOME/.local/bin:"*) ;;
+  *) export PATH="$HOME/.local/bin:$PATH" ;;
 esac
