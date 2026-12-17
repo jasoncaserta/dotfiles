@@ -378,7 +378,7 @@ if command -v tmux >/dev/null 2>&1; then
           # Size the session to this terminal so restored agents start at their final width.
           if tmux new-session -d -c "$_TMUX_DEFAULT_DIR" -s main -x "$COLUMNS" -y "$(( LINES - 1 ))" 2>/dev/null; then
             [[ -n "$TMUX_RESTORE_FILE" ]] && \
-              python3 "$_DOTFILES_DIR/scripts/tabs.py" restore "$TMUX_RESTORE_FILE" </dev/null >/dev/null 2>&1
+              python3 "$_DOTFILES_DIR/scripts/tabs.py" restore --fresh "$TMUX_RESTORE_FILE" </dev/null >/dev/null 2>&1
           else
             local _tmux_wait=0
             while ! tmux has-session -t main 2>/dev/null; do

@@ -15,7 +15,8 @@
 ## Agent tabs
 
 - `scripts/agent-tab.py` turns each CLI's hooks into tab state; `scripts/tabs.py` saves and restores tabs by conversation ID.
-- Test on a separate server (`tmux -L test -f tmux/tmux.conf`) with `XDG_STATE_HOME` pointed at a scratch folder, so the real saved tabs and sessions aren't touched.
+- Run `bash scripts/test-tabs.sh` after changing save, restore or reopen. It uses fake CLIs on isolated tmux servers, so it costs no usage.
+- For anything else, test on a separate server (`tmux -L test -f tmux/tmux.conf`) with `XDG_STATE_HOME` pointed at a scratch folder, so the real saved tabs and sessions aren't touched.
 - Test resumes with throwaway conversations, never ones open in real tabs: two CLIs writing to one conversation's history can corrupt it.
 
 ## BIGFOOT mic helper (macos/bigfoot-thru/)

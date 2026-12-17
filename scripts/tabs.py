@@ -7,9 +7,14 @@ restore only recreates windows and runs each provider's resume command.
   tabs.py save              Debounced save, called from hooks. Never blocks.
   tabs.py flush TOKEN       Internal: the delayed write behind `save`.
   tabs.py list              Restorable states, newest first, for the picker.
-  tabs.py restore [FILE]    Recreate tabs in session main. Skips open conversations.
+  tabs.py closed            A tab just closed: record its conversation now, then save.
+  tabs.py restore [--fresh] [FILE]
+                            Recreate tabs in session main. Skips open conversations.
+                            --fresh (startup only) also reopens shell tabs and
+                            replaces the session's empty first shell.
   tabs.py reopen            Reopen the most recently closed conversation (Cmd+Shift+T).
 """
+import fcntl
 import json
 import os
 import re
@@ -91,17 +96,34 @@ def write_state():
 def remember_closed(path, tabs):
     # Conversations in the previous save but not this one were closed, either
     # with their tab or by exiting the CLI. Keep them, newest last, for reopen.
+    # Only add ones not yet recorded: `closed` records tabs the moment they
+    # close, and that order must survive the later, batched save.
     try:
         previous = load(path)
     except (OSError, ValueError):
         return
     still_open = {t.get("session") for t in tabs}
     gone = [t for t in previous if t.get("session") and t["session"] not in still_open]
-    if not gone:
-        return
-    closed = [t for t in load_closed() if t["session"] not in {g["session"] for g in gone}]
-    closed = (closed + [dict(t, active=False) for t in gone])[-CLOSED_KEEP:]
-    CLOSED.write_text(json.dumps(closed, indent=1))
+    with closed_lock():
+        before = load_closed()
+        closed = [t for t in before if t["session"] not in still_open]
+        known = {t["session"] for t in closed}
+        closed = (closed + [dict(t, active=False) for t in gone if t["session"] not in known])[-CLOSED_KEEP:]
+        if closed != before:
+            CLOSED.write_text(json.dumps(closed, indent=1))
+
+
+def closed_lock():
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    lock = open(STATE_DIR / "closed.lock", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    return lock
+
+
+def closed_now():
+    # Called as each tab closes, so quick closes are stacked in close order.
+    remember_closed(server_file(), snapshot())
+    save()
 
 
 def load_closed():
@@ -115,15 +137,16 @@ def reopen():
     # Save now: a tab closed a moment ago may still be waiting on the delayed save.
     write_state()
     open_sessions = set(tmux("list-panes", "-s", "-t", "=" + SESSION, "-F", "#{@agent_session}").split()) - {""}
-    closed = load_closed()
-    while closed:
-        tab = closed.pop()
-        if tab["session"] not in open_sessions:
-            break
-    else:
-        tmux("display-message", "No closed conversations to reopen")
-        return
-    CLOSED.write_text(json.dumps(closed, indent=1))
+    with closed_lock():
+        closed = load_closed()
+        while closed:
+            tab = closed.pop()
+            if tab["session"] not in open_sessions:
+                break
+        else:
+            tmux("display-message", "No closed conversations to reopen")
+            return
+        CLOSED.write_text(json.dumps(closed, indent=1))
     tmux("select-window", "-t", open_tab(tab))
 
 
@@ -178,7 +201,7 @@ def open_tab(tab):
     return wid
 
 
-def restore(path=None):
+def restore(path=None, fresh=False):
     if path is None:
         candidates = [p for p in states() if any(t.get("cli") for t in load(p))]
         if not candidates:
@@ -188,9 +211,10 @@ def restore(path=None):
     rows = tmux("list-panes", "-s", "-t", "=" + SESSION, "-F",
                 SEP.join(["#{window_id}", "#{@agent_session}", "#{pane_current_command}", "#{session_windows}"])).splitlines()
     open_sessions = {r.split(SEP)[1] for r in rows} - {""}
-    # A brand-new session holds one idle shell. Replace it with the restored tabs.
+    # At startup the new session holds one idle shell; replace it. A running
+    # session's last shell may hold your work, so never touch it.
     bootstrap = None
-    if len(rows) == 1:
+    if fresh and len(rows) == 1:
         wid, sess, cmd, _ = rows[0].split(SEP)
         if not sess and cmd in ("zsh", "bash", "sh", "-zsh"):
             bootstrap = wid
@@ -201,7 +225,7 @@ def restore(path=None):
             continue
         # Into a running session, only reopen conversations. Shell tabs and
         # unsaved chats can't be matched, so they would only duplicate.
-        if not bootstrap and not tab.get("session"):
+        if not fresh and not tab.get("session"):
             continue
         wid = open_tab(tab)
         created += 1
@@ -222,8 +246,10 @@ if __name__ == "__main__":
             flush(args[0])
         elif command == "list":
             list_states()
-        elif command == "restore" and len(args) <= 1:
-            restore(*args)
+        elif command == "closed" and not args:
+            closed_now()
+        elif command == "restore" and len([a for a in args if a != "--fresh"]) <= 1:
+            restore(*[a for a in args if a != "--fresh"], fresh="--fresh" in args)
         elif command == "reopen" and not args:
             reopen()
         else:
