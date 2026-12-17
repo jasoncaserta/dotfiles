@@ -13,9 +13,15 @@ FAILED=0
 U1=11111111-1111-4111-8111-111111111111
 U2=22222222-2222-4222-8222-222222222222
 U3=33333333-3333-4333-8333-333333333333
+U4=44444444-4444-4444-8444-444444444444
 
 export XDG_STATE_HOME="$TMP/state" FAKE_BIN="$TMP/bin" FAKE_AGENT_LOG="$TMP/agents.log"
 export ZDOTDIR="$TMP/zdot"
+# Own socket folder, and forget the real server: any tmux call that loses track
+# of the test server must find nothing, never your real tabs.
+TMUX_TMPDIR="$(mktemp -d /tmp/tabs-test.XXXX)"
+export TMUX_TMPDIR
+unset TMUX TMUX_PANE DOTFILES_AGENT_PANE
 mkdir -p "$FAKE_BIN" "$ZDOTDIR" "$TMP/shell"
 
 # Fake CLIs: log the call, then stay running like a TUI.
@@ -48,10 +54,15 @@ start_server() {
 sessions() { t list-panes -s -t main -F '#{@agent_session}' | grep -v '^$' | sort | tr '\n' ' '; }
 window_of() { t list-panes -s -t main -F '#{window_id} #{@agent_session}' | awk -v s="$1" '$2 == s { print $1 }'; }
 state_file() { ls "$XDG_STATE_HOME"/dotfiles/tabs/tabs-*.json 2>/dev/null | head -1; }
+server_file() { echo "$XDG_STATE_HOME/dotfiles/tabs/tabs-$(t display -p '#{start_time}').json"; }
+closed_order() {
+  python3 -c 'import json,sys; print(" ".join(t["session"] for t in json.load(open(sys.argv[1]))))' \
+    "$XDG_STATE_HOME/dotfiles/tabs/closed.json" 2>/dev/null
+}
 saved_sessions() {
   python3 -c 'import json,sys; print(" ".join(sorted(t["session"] for t in json.load(open(sys.argv[1]))["tabs"] if t.get("session"))))' "$1"
 }
-cleanup() { t kill-server 2>/dev/null; rm -rf "$TMP"; }
+cleanup() { t kill-server 2>/dev/null; rm -rf "$TMP" "$TMUX_TMPDIR"; }
 trap cleanup EXIT
 ALL="$U1 $U2 $U3"
 
@@ -79,7 +90,7 @@ echo "=== fresh restore ==="
 : > "$FAKE_AGENT_LOG"
 start_server
 tabs restore --fresh "$TMP/saved.json"
-wait_for 15 '[[ "$(sessions)" == "$ALL " ]]'
+wait_for 15 '[[ "$(sessions)" == "$ALL " && "$(wc -l < "$FAKE_AGENT_LOG")" -ge 3 ]]'
 check "all conversations reopen" '[[ "$(sessions)" == "$ALL " ]]'
 check "each CLI gets its resume command" \
   'grep -q -- "--resume $U1" "$FAKE_AGENT_LOG" && grep -q -- "resume $U2" "$FAKE_AGENT_LOG" && grep -q -- "--conversation $U3" "$FAKE_AGENT_LOG"'
@@ -117,6 +128,80 @@ wait_for 15 '[[ "$(sessions)" == "$ALL " ]]'
 check "conversations are added" '[[ "$(sessions)" == "$ALL " ]]'
 check "the existing shell and its unfinished input survive" \
   't capture-pane -p -t "$first" 2>/dev/null | grep -q "echo unfinished"'
+
+echo "=== prefix Ctrl-r restores the previous server's tabs ==="
+t kill-server
+sleep 1
+start_server
+t send-keys -t main "claude --resume $U4" Enter
+wait_for 10 '[[ -f "$(server_file)" && "$(saved_sessions "$(server_file)")" == "$U4" ]]'
+tabs restore
+wait_for 15 '[[ "$(sessions)" == "$ALL $U4 " ]]'
+check "restore with no file skips this server's own save" '[[ "$(sessions)" == "$ALL $U4 " ]]'
+
+echo "=== a CLI exit and a tab close keep their order ==="
+sleep 2
+t send-keys -t "$(window_of "$U1")" C-c   # The CLI in U1 exits; its tab stays.
+sleep 0.3
+t kill-window -t "$(window_of "$U2")"
+sleep 0.5
+check "closed list is in close order" '[[ "$(closed_order)" == *"$U1 $U2" ]]'
+tabs reopen
+wait_for 10 '[[ -n "$(window_of "$U2")" ]]'
+check "Cmd+Shift+T reopens the tab closed last" '[[ -n "$(window_of "$U2")" && -z "$(window_of "$U1")" ]]'
+
+echo "=== a tab closed right after restore can be reopened ==="
+t kill-server
+sleep 1
+rm -f "$XDG_STATE_HOME/dotfiles/tabs/closed.json"
+start_server
+tabs restore --fresh "$TMP/saved.json"
+wait_for 5 '[[ -n "$(window_of "$U3")" ]]'
+t kill-window -t "$(window_of "$U3")"
+sleep 0.3
+tabs reopen
+wait_for 10 '[[ -n "$(window_of "$U3")" ]]'
+check "closing within the first save delay is recorded" '[[ -n "$(window_of "$U3")" ]]'
+
+echo "=== concurrent saves ==="
+sleep 2
+errors=0
+for i in $(seq 12); do
+  TMUX="$(t display -p '#{socket_path}'),0,0" python3 -c \
+    'import sys; sys.path.insert(0, sys.argv[1]); import tabs; tabs.write_state()' "$REPO/scripts" \
+    2>>"$TMP/concurrent.err" &
+done
+wait
+check "parallel writers leave a valid file and no errors" \
+  '[[ ! -s "$TMP/concurrent.err" && "$(saved_sessions "$(server_file)")" == "$ALL" ]]'
+check "no temp files are left behind" '! ls "$XDG_STATE_HOME"/dotfiles/tabs/*.tmp >/dev/null 2>&1'
+
+echo "=== shell-only saves don't push out conversations ==="
+dir="$XDG_STATE_HOME/dotfiles/tabs"
+for i in $(seq 7); do
+  echo '{"tabs": [{"name": "zsh", "cwd": "/"}]}' > "$dir/tabs-9$i.json"
+done
+tabs save
+sleep 2.5
+agent_saves=$(grep -l '"cli"' "$dir"/tabs-*.json | wc -l | tr -d ' ')
+check "saves with conversations are kept" '(( agent_saves >= 3 ))'
+check "shell-only saves are pruned" '! ls "$dir"/tabs-9?.json >/dev/null 2>&1'
+
+echo "=== agent hooks ==="
+w=$(window_of "$U3")
+pane=$(t display -p -t "$w" '#{pane_id}')
+t set -w -t "$w" @agent_quiet 1   # No desktop notifications from the test.
+hook() {  # hook AGENT EVENT JSON
+  echo "$3" | TMUX="$(t display -p '#{socket_path}'),0,0" TMUX_PANE="$pane" \
+    python3 "$REPO/scripts/agent-tab.py" "$1" "$2"
+}
+hook Antigravity running "{\"conversationId\": \"$U3\"}"
+hook Antigravity approval "{\"conversationId\": \"$U3\", \"rootConversationId\": \"$U1\"}"
+check "a subagent's approval shows on the tab" '[[ "$(t display -p -t "$w" "#{@agent_state}")" == approval ]]'
+hook Claude session "{\"session_id\": \"$U4\", \"source\": \"startup\"}"
+hook Claude stop "{\"session_id\": \"$U4\"}"
+check "a CLI started by the tab's agent doesn't take over the tab" \
+  '[[ "$(t display -p -t "$pane" "#{@agent_session} #{@agent_cli} #{@agent_state}")" == "$U3 agy approval" ]]'
 
 echo
 if (( FAILED )); then echo "FAILED"; exit 1; fi

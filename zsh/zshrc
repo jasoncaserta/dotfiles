@@ -137,6 +137,9 @@ add-zsh-hook chpwd _tabs_save
 _tmux_run_agent() {
   local agent="$1" win
   shift
+  # A CLI this one starts (its tools, its shell commands) must not report
+  # into this tab. The wrappers read this to tell they are nested.
+  local -x DOTFILES_AGENT_PANE="${TMUX_PANE:-}"
   # The agent reports its own turns. Exiting the CLI isn't a completed task.
   _terminal_alert_started_at=0
   # A restore types its command into the new shell. Clear it and the
@@ -176,14 +179,26 @@ _tmux_run_agent() {
       tmux set -wuq -t "$win" @agent_state \; set -wuq -t "$win" @agent_name \; \
         set -wuq -t "$win" @agent_pane \; set -wuq -t "$win" @agent_probe \; \
         set -puq -t "$TMUX_PANE" @agent_cli \; set -puq -t "$TMUX_PANE" @agent_session 2>/dev/null
-      _tabs_save
+      # Record the exit now, so Cmd+Shift+T keeps the order of quick closes.
+      python3 "$(cat "$HOME/.config/dotfiles/path" 2>/dev/null)/scripts/tabs.py" closed >/dev/null 2>&1 &!
       open -g "hammerspoon://dismissNotify?winKey=${win}&force=1" >/dev/null 2>&1 &!
     fi
   }
 }
 
-claude() { _tmux_run_agent claude "$@" }
+# Agents' own shells (Claude's shell snapshot) keep these wrappers but drop
+# _-prefixed helpers. There, and inside another agent in the same pane, run the
+# CLI plainly and keep it out of the tab.
+claude() {
+  if (( ! $+functions[_tmux_run_agent] )) || [[ "${DOTFILES_AGENT_PANE:-}" == "${TMUX_PANE:-x}" ]]; then
+    TMUX_PANE= command claude "$@"; return
+  fi
+  _tmux_run_agent claude "$@"
+}
 codex() {
+  if (( ! $+functions[_tmux_run_agent] )) || [[ "${DOTFILES_AGENT_PANE:-}" == "${TMUX_PANE:-x}" ]]; then
+    TMUX_PANE= command codex "$@"; return
+  fi
   # A shared server can inherit TMUX_PANE from a different Codex tab.
   # Only local, pane-owned sessions can safely publish status to tmux.
   local arg
@@ -203,8 +218,18 @@ codex() {
   fi
   _tmux_run_agent codex -c features.hooks=true "$@"
 }
-agy() { _tmux_run_agent agy "$@" }
-gemini() { _tmux_run_agent gemini "$@" }
+agy() {
+  if (( ! $+functions[_tmux_run_agent] )) || [[ "${DOTFILES_AGENT_PANE:-}" == "${TMUX_PANE:-x}" ]]; then
+    TMUX_PANE= command agy "$@"; return
+  fi
+  _tmux_run_agent agy "$@"
+}
+gemini() {
+  if (( ! $+functions[_tmux_run_agent] )) || [[ "${DOTFILES_AGENT_PANE:-}" == "${TMUX_PANE:-x}" ]]; then
+    TMUX_PANE= command gemini "$@"; return
+  fi
+  _tmux_run_agent gemini "$@"
+}
 
 _prompt_tmux_restore_picker() {
   setopt local_options no_monitor

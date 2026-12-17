@@ -20,6 +20,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -82,35 +83,53 @@ def flush(token):
 
 
 def write_state():
-    tabs = snapshot()
     path = server_file()
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    remember_closed(path, tabs)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"saved": int(time.time()), "tabs": tabs}, indent=1))
-    tmp.replace(path)
-    for old in states()[KEEP:]:
-        old.unlink(missing_ok=True)
+    tabs = remember_closed(path)
+    # A temp file per writer: a flush and a reopen can save at the same moment.
+    with tempfile.NamedTemporaryFile("w", dir=STATE_DIR, suffix=".tmp", delete=False) as tmp:
+        json.dump({"saved": int(time.time()), "tabs": tabs}, tmp, indent=1)
+    os.replace(tmp.name, path)
+    prune(path)
 
 
-def remember_closed(path, tabs):
+def prune(current):
+    # Keep the newest saves that can be restored. Shell-only saves never are,
+    # so they must not push the last conversations out.
+    kept = 0
+    for old in states():
+        if old == current:
+            continue
+        try:
+            useful = any(t.get("cli") for t in load(old))
+        except (OSError, ValueError):
+            useful = False
+        if useful and kept < KEEP:
+            kept += 1
+        else:
+            old.unlink(missing_ok=True)
+
+
+def remember_closed(path):
     # Conversations in the previous save but not this one were closed, either
     # with their tab or by exiting the CLI. Keep them, newest last, for reopen.
     # Only add ones not yet recorded: `closed` records tabs the moment they
-    # close, and that order must survive the later, batched save.
-    try:
-        previous = load(path)
-    except (OSError, ValueError):
-        return
-    still_open = {t.get("session") for t in tabs}
-    gone = [t for t in previous if t.get("session") and t["session"] not in still_open]
+    # close, and that order must survive the later, batched save. The snapshot
+    # is taken under the lock, so closes a moment apart stay in order.
     with closed_lock():
+        tabs = snapshot()
+        try:
+            previous = load(path)
+        except (OSError, ValueError):
+            return tabs
+        still_open = {t.get("session") for t in tabs}
+        gone = [t for t in previous if t.get("session") and t["session"] not in still_open]
         before = load_closed()
         closed = [t for t in before if t["session"] not in still_open]
         known = {t["session"] for t in closed}
         closed = (closed + [dict(t, active=False) for t in gone if t["session"] not in known])[-CLOSED_KEEP:]
         if closed != before:
             CLOSED.write_text(json.dumps(closed, indent=1))
+        return tabs
 
 
 def closed_lock():
@@ -121,8 +140,9 @@ def closed_lock():
 
 
 def closed_now():
-    # Called as each tab closes, so quick closes are stacked in close order.
-    remember_closed(server_file(), snapshot())
+    # Called as each tab closes or its CLI exits, so quick closes are stacked
+    # in close order.
+    remember_closed(server_file())
     save()
 
 
@@ -150,8 +170,15 @@ def reopen():
     tmux("select-window", "-t", open_tab(tab))
 
 
+def mtime(path):
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0  # Pruned by another save meanwhile.
+
+
 def states():
-    return sorted(STATE_DIR.glob("tabs-*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    return sorted(STATE_DIR.glob("tabs-*.json"), key=mtime, reverse=True)
 
 
 def load(path):
@@ -171,13 +198,14 @@ def list_states():
     for path in states():
         try:
             tabs = load(path)
+            saved = path.stat().st_mtime
         except (OSError, ValueError):
             continue
         agents = [t for t in tabs if t.get("cli")]
         if not agents:
             continue
         names = ", ".join(t["name"] for t in agents[:4]) + (" …" if len(agents) > 4 else "")
-        print(f"{age(int(now - path.stat().st_mtime))} · {len(tabs)} tabs · {names}\t{path}")
+        print(f"{age(int(now - saved))} · {len(tabs)} tabs · {names}\t{path}")
 
 
 def resume_command(tab):
@@ -190,9 +218,13 @@ def resume_command(tab):
 
 def open_tab(tab):
     cwd = tab.get("cwd") if os.path.isdir(tab.get("cwd") or "") else str(Path.home())
-    wid = tmux("new-window", "-d", "-P", "-F", "#{window_id}", "-t", "=" + SESSION + ":",
-               "-n", tab.get("name") or "zsh", "-c", cwd)
+    wid, pane = tmux("new-window", "-d", "-P", "-F", "#{window_id} #{pane_id}", "-t", "=" + SESSION + ":",
+                     "-n", tab.get("name") or "zsh", "-c", cwd).split()
     if tab.get("cli") in RESUME:
+        if tab.get("session"):
+            # Saved right away, before the CLI starts, so closing it can be undone.
+            tmux("set", "-pq", "-t", pane, "@agent_cli", tab["cli"],
+                 ";", "set", "-pq", "-t", pane, "@agent_session", tab["session"])
         # Keep the saved name through the shell's first prompt.
         tmux("set", "-wq", "-t", wid, "@dotfiles_restore_keep_name", "1")
         # zsh reads typed input once it starts, so no readiness wait is needed.
@@ -201,13 +233,27 @@ def open_tab(tab):
     return wid
 
 
+def restorable(path):
+    try:
+        return any(t.get("cli") for t in load(path))
+    except (OSError, ValueError):
+        return False
+
+
 def restore(path=None, fresh=False):
     if path is None:
-        candidates = [p for p in states() if any(t.get("cli") for t in load(p))]
+        # This server's own save only lists tabs that are already open.
+        current = server_file()
+        candidates = [p for p in states() if p != current and restorable(p)]
         if not candidates:
+            tmux("display-message", "No saved tabs to restore")
             return
         path = candidates[0]
-    tabs = load(path)
+    try:
+        tabs = load(path)
+    except (OSError, ValueError):
+        tmux("display-message", "Saved tabs could not be read")
+        return
     rows = tmux("list-panes", "-s", "-t", "=" + SESSION, "-F",
                 SEP.join(["#{window_id}", "#{@agent_session}", "#{pane_current_command}", "#{session_windows}"])).splitlines()
     open_sessions = {r.split(SEP)[1] for r in rows} - {""}
@@ -235,6 +281,8 @@ def restore(path=None, fresh=False):
         tmux("kill-window", "-t", bootstrap)
     if active:
         tmux("select-window", "-t", active)
+    # Save now, so a tab closed in the next moment is still known to reopen.
+    write_state()
 
 
 if __name__ == "__main__":

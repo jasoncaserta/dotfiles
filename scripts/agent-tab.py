@@ -146,21 +146,25 @@ def spin():
         frames = itertools.cycle(map(chr, range(0xF5001, 0xF5011)))
         poll = 0
         while True:
-            tabs = tmux("list-windows", "-a", "-F", "#{@agent_pane} #{@agent_name} #{@agent_state}",
-                        "-f", "#{&&:#{session_attached},#{||:#{==:#{@agent_state},running},#{@agent_probe}}}",
+            # Waiting tabs are watched too: a denied prompt fires no hook.
+            tabs = tmux("list-windows", "-a", "-F",
+                        "#{@agent_pane} #{@agent_name} #{@agent_state} #{?@agent_probe,1,0}",
+                        "-f", "#{&&:#{session_attached},#{||:#{==:#{@agent_state},running},"
+                              "#{||:#{==:#{@agent_state},approval},#{==:#{@agent_state},question}}}}",
                         ";", "set", "-gq", "@agent_frame", next(frames))
             if not tabs:
                 return
             if time.monotonic() >= poll:
                 for row in tabs.splitlines():
-                    if len(row.split()) != 3:
+                    if len(row.split()) != 4:
                         continue
-                    pane, agent, state = row.split()
+                    pane, agent, state, probed = row.split()
                     try:
-                        if state == "running" and interrupted(pane):
+                        if interrupted(pane):
                             handle(pane, agent, "idle", {}, probe=state)
                             continue
-                        if agent == "Claude":
+                        # Read the screen only for waits it set itself, never a hook's.
+                        if agent == "Claude" or (state != "running" and probed != "1"):
                             continue
                         detected = screen_event(pane, agent)
                         if detected != state and (detected or state != "running"):
@@ -172,7 +176,10 @@ def spin():
 
 
 def handle(pane, agent, event, data, probe=None):
-    if data.get("agent_id") or data.get("rootConversationId") not in (None, "", data.get("conversationId")):
+    # A subagent's hooks carry the parent's tab. Only its waits matter there:
+    # a blocked subagent blocks the whole turn.
+    sub = data.get("agent_id") or data.get("rootConversationId") not in (None, "", data.get("conversationId"))
+    if sub and event not in ("approval", "question", "resume"):
         return
     session = data.get("session_id") or data.get("conversationId") or ""
     if not isinstance(session, str) or not SESSION_ID.fullmatch(session):
@@ -187,7 +194,10 @@ def handle(pane, agent, event, data, probe=None):
         if len(matches) != 1:
             return
         pane = matches[0]
-    if session and not probe:
+    owner = tmux("display-message", "-p", "-t", pane, "#{@agent_cli}")
+    if not probe and owner and owner != CLI[agent]:
+        return  # A CLI run by the tab's agent, such as `claude -p` from Codex.
+    if session and not probe and not sub:
         known = tmux("display-message", "-p", "-t", pane, "#{@agent_session}")
         tmux("set", "-pq", "-t", pane, "@agent_session", session,
              ";", "set", "-pq", "-t", pane, "@agent_cli", CLI[agent])
