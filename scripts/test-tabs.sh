@@ -327,6 +327,20 @@ sleep 1.5
 check "a command stopped with Ctrl+C sends no alert or ✓" \
   '[[ "$(notified)" == "$before" && -z "$(t display -p -t "$sh_win" "#{@agent_state}")" ]]'
 
+echo "=== tabs grouped by project ==="
+t kill-server
+sleep 1
+mkdir -p "$TMP/alpha/sub" "$TMP/beta"
+git -C "$TMP/alpha" init -q
+start_server
+t new-window -d -c "$TMP/alpha/sub"
+t new-window -d -c "$TMP/beta"
+t new-window -c "$TMP/alpha"   # Selected.
+sleep 2
+order() { t list-windows -t main -F '#{b:pane_current_path}#{?window_active,*,}:#{@tab_group}' | tr '\n' ' '; }
+check "each project's tabs sit together, labelled once, selection kept" \
+  '[[ "$(order)" == "shell:shell sub:alpha alpha*: beta:beta " ]]'
+
 echo
 if (( FAILED )); then echo "FAILED"; exit 1; fi
 echo "All tab tests passed."

@@ -198,6 +198,12 @@ _tabs_save() {
   python3 "$(cat "$HOME/.config/dotfiles/path" 2>/dev/null)/scripts/tabs.py" save >/dev/null 2>&1 &!
 }
 add-zsh-hook chpwd _tabs_save
+# A shell that moves into another project joins that project's tabs.
+_tabs_group() {
+  [[ -n "${TMUX:-}" ]] || return 0
+  python3 "$(cat "$HOME/.config/dotfiles/path" 2>/dev/null)/scripts/tabs.py" group >/dev/null 2>&1 &!
+}
+add-zsh-hook chpwd _tabs_group
 # Save each prompt too, so a shell tab's output is current when it's
 # restored. Record where this prompt starts, so the copy ends above it.
 _tabs_save_prompt() {
