@@ -408,6 +408,9 @@ with tempfile.TemporaryDirectory() as home, patch.dict("os.environ", CODEX_HOME=
     assert poll(footer) == []
     path.write_text("x" * 9000 + "\n" + complete)
     assert poll(footer) == ["done"]
+    big = complete.replace('"completed_at"', '"last_agent_message":"' + "y" * 20000 + '","completed_at"')
+    path.write_text("x" * 9000 + "\n" + big)
+    assert poll(footer) == ["done"]  # A final record longer than one read.
     assert poll("Worked for 55s • 8:03 PM\n› Ask Codex to do anything") == ["done"]
     assert poll("Working (esc to interrupt)\n" + footer) == []
     path.write_text(complete + '{"type":"event_msg","payload":{"type":"task_started"}}\n')

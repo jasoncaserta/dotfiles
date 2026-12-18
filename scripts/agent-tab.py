@@ -219,13 +219,28 @@ def codex_finished(pane, since, paths):
         paths[session] = path
     try:
         with paths[session].open("rb") as f:
-            f.seek(max(0, f.seek(0, 2) - 8192))
-            last = json.loads(f.read().rstrip().rsplit(b"\n", 1)[-1])
+            last = json.loads(last_line(f))
         event = last.get("payload") or {}
         return (last.get("type") == "event_msg" and event.get("type") == "task_complete"
                 and event.get("completed_at", 0) >= float(since))
     except (OSError, ValueError):
-        return False  # Missing, partial or oversized final record.
+        return False  # Missing, or its final record is still being written.
+
+
+def last_line(f):
+    # The file's last line, however long: a final record holds the turn's
+    # last message. Read back from the end in growing chunks until it starts.
+    pos = f.seek(0, 2)
+    data, size = b"", 8192
+    while pos:
+        step = min(size, pos)
+        pos -= step
+        f.seek(pos)
+        data = f.read(step) + data
+        if b"\n" in data.rstrip():
+            break
+        size *= 2
+    return data.rstrip().rsplit(b"\n", 1)[-1]
 
 
 def stopped(pane, agent, quiet, footer):
