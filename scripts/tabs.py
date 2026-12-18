@@ -16,7 +16,7 @@ restore only recreates windows and runs each provider's resume command.
   tabs.py reopen            Reopen the most recently closed tab where it was (Cmd+Shift+T).
   tabs.py refresh           Restart idle agent tabs whose CLI was upgraded, resuming the
                             same conversation (scripts/agent-update.sh calls it).
-  tabs.py busy CLI          Exit 0 if a tab of CLI is working (holds back its upgrade).
+  tabs.py busy CLI          Exit 0 for active work, 1 for idle, 2 for an inspection error.
 """
 import fcntl
 import json
@@ -451,7 +451,7 @@ def installed(path):
 def foreground(pane_pid):
     # The pane's foreground job. zsh gives each job its own process group, led
     # by the command it started. None while the shell itself is in front.
-    out = subprocess.run(["ps", "-o", "tpgid=", "-p", pane_pid], capture_output=True, text=True).stdout.strip()
+    out = subprocess.run(["ps", "-o", "tpgid=", "-p", pane_pid], capture_output=True, text=True, check=True).stdout.strip()
     if not out.lstrip("-").isdigit() or int(out) <= 0 or out == pane_pid:
         return None
     return int(out)
@@ -519,7 +519,7 @@ def screen(pane):
 def background(cli_pid):
     # Work a CLI keeps running after its turn: background Bash tasks, Codex
     # terminals, dev servers. These run through a shell; MCP servers don't.
-    rows = subprocess.run(["ps", "-A", "-o", "ppid=,comm="], capture_output=True, text=True).stdout
+    rows = subprocess.run(["ps", "-A", "-o", "ppid=,comm="], capture_output=True, text=True, check=True).stdout
     for row in rows.splitlines():
         ppid, _, comm = row.strip().partition(" ")
         if ppid == str(cli_pid) and os.path.basename(comm.strip()).lstrip("-") in SHELLS + ("dash", "fish"):
@@ -654,7 +654,13 @@ def refresh():
 def any_busy(cli):
     # True if a tab of this CLI is working: an upgrade now would delete files
     # its running version still loads.
-    return any(busy(pane, wid) for pane, wid, *_ in agent_panes(cli))
+    for pane, wid, pane_pid, *_ in agent_panes(cli):
+        if busy(pane, wid) or option(wid, "@agent_subs"):
+            return True
+        pid = foreground(pane_pid)
+        if not pid or background(pid):
+            return True
+    return False
 
 
 if __name__ == "__main__":
@@ -681,7 +687,10 @@ if __name__ == "__main__":
             with state_lock("open"):
                 refresh()
         elif command == "busy" and len(args) == 1:
-            sys.exit(0 if any_busy(args[0]) else 1)
+            try:
+                sys.exit(0 if any_busy(args[0]) else 1)
+            except (OSError, ValueError, subprocess.CalledProcessError):
+                sys.exit(2)
         else:
             sys.exit(__doc__)
     except subprocess.CalledProcessError:
