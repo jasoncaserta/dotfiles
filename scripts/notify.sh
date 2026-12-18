@@ -30,6 +30,7 @@ TITLE="${1:-Notification}"
 MESSAGE="${2:-needs attention}"
 TARGET="${3:-}"
 STICKY_NOTIFY="${AGENT_TAB_ALERT:-0}"
+SILENT_NOTIFY="${AGENT_TAB_SILENT:-0}"  # Quiet mode: track the tab, show nothing.
 
 # Normalize TARGET to session:window format for tmux switch-client
 if [[ -n "$TARGET" ]] && command -v tmux >/dev/null 2>&1; then
@@ -55,7 +56,7 @@ _b64() {
     printf '%s' "$1" | base64 | tr -d '\n' | sed 's|+|%2B|g; s|/|%2F|g; s|=|%3D|g'
 }
 
-url="hammerspoon://showNotify?title=$(_b64 "$TITLE")&message=$(_b64 "$MESSAGE")&target=$(_b64 "$TARGET")&sticky=$STICKY_NOTIFY"
+url="hammerspoon://showNotify?title=$(_b64 "$TITLE")&message=$(_b64 "$MESSAGE")&target=$(_b64 "$TARGET")&sticky=$STICKY_NOTIFY&silent=$SILENT_NOTIFY"
 # Fire-and-forget; -g keeps Hammerspoon from stealing focus.
 ( open -g "$url" >/dev/null 2>&1 & ) >/dev/null 2>&1
 exit 0

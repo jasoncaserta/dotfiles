@@ -442,9 +442,11 @@ def handle(pane, agent, event, data, probe=None):
         tmux("run-shell", "-b", 'python3 "$DOTFILES_DIR/scripts/agent-tab.py" spin')
     if previous in ALERTS:
         subprocess.run(["open", "-g", "hammerspoon://dismissNotify?winKey=" + win + "&force=1"])
-    if state in ALERTS and quiet != "1":
+    if state in ALERTS:
+        # Quiet mode still tells Hammerspoon, silently, so your next key or
+        # click in the tab clears its mark.
         subprocess.run([str(HERE / "notify.sh"), agent, agent + " " + ALERTS[state], pane],
-                       env=dict(os.environ, AGENT_TAB_ALERT="1"))
+                       env=dict(os.environ, AGENT_TAB_ALERT="1", AGENT_TAB_SILENT="1" if quiet == "1" else "0"))
 
 
 def watch_approval(pane, wait=1.0, limit=120):

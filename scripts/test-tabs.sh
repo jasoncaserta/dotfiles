@@ -295,6 +295,8 @@ hook() {  # hook AGENT EVENT JSON
 hook Antigravity running "{\"conversationId\": \"$U3\"}"
 hook Antigravity approval "{\"conversationId\": \"$U3\", \"rootConversationId\": \"$U1\"}"
 check "a subagent's approval shows on the tab" '[[ "$(t display -p -t "$w" "#{@agent_state}")" == approval ]]'
+check "quiet mode still tells Hammerspoon, silently, so a key press can clear the mark" \
+  'grep showNotify "$FAKE_OPEN_LOG" | tail -1 | grep -q "sticky=1&silent=1"'
 hook Claude session "{\"session_id\": \"$U4\", \"source\": \"startup\"}"
 hook Claude stop "{\"session_id\": \"$U4\"}"
 check "a CLI started by the tab's agent doesn't take over the tab" \

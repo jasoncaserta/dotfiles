@@ -222,10 +222,18 @@ keyTap:start()
 clickTap:start()
 
 -- Notification helper invoked via the hammerspoon://showNotify URL event.
-function showNotify(title, message, windowId, sticky)
+function showNotify(title, message, windowId, sticky, silent)
     local winKey = "__bare__"
     if windowId and windowId ~= "" then
         winKey = extractWinKey(windowId)
+    end
+    if silent == "1" then
+        -- Quiet mode: no banner or sound, but keep the tab pending so a key or
+        -- click in it clears its mark (dismissWatched).
+        if pendingNotifications[winKey] then pendingNotifications[winKey]:withdraw() end
+        pendingNotifications[winKey] = { withdraw = function() end }
+        stickyNotifications[winKey] = true
+        return
     end
     -- Track which window has an active notification so keyTap can dismiss
     -- it without querying tmux first (handles the case where activeWinKey
@@ -277,7 +285,7 @@ urlEvent.bind("shownotify", function(_, params)
     local title = b64decode(params.title)
     local message = b64decode(params.message)
     local target = b64decode(params.target)
-    showNotify(title, message, target, params.sticky)
+    showNotify(title, message, target, params.sticky, params.silent)
 end)
 
 urlEvent.bind("dismissnotify", function(_, params)
