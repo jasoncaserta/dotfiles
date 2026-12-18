@@ -57,12 +57,15 @@ start_server() {
   t set-environment -g DOTFILES_DIR "$REPO"
   wait_for 10 '[[ "$(t display -p -t main "#{pane_current_command}")" == zsh ]]'
 }
+all_tabs() { t list-windows -t main -F '#{window_id}' | while read -r w; do
+  t display -p -t "$w" '#{?#{@agent_session},#{@agent_session},shell}'; done | tr '\n' ' '; }
+tab_order() { t list-panes -s -t main -F '#{@agent_session}' | grep -v '^$' | tr '\n' ' '; }
 sessions() { t list-panes -s -t main -F '#{@agent_session}' | grep -v '^$' | sort | tr '\n' ' '; }
 window_of() { t list-panes -s -t main -F '#{window_id} #{@agent_session}' | awk -v s="$1" '$2 == s { print $1 }'; }
 state_file() { ls "$XDG_STATE_HOME"/dotfiles/tabs/tabs-*.json 2>/dev/null | head -1; }
 server_file() { echo "$XDG_STATE_HOME/dotfiles/tabs/tabs-$(t display -p '#{start_time}').json"; }
 closed_order() {
-  python3 -c 'import json,sys; print(" ".join(t["session"] for t in json.load(open(sys.argv[1]))))' \
+  python3 -c 'import json,sys; print(" ".join(t.get("session") or t["shell"] for t in json.load(open(sys.argv[1]))))' \
     "$XDG_STATE_HOME/dotfiles/tabs/closed.json" 2>/dev/null
 }
 saved_sessions() {
@@ -151,6 +154,16 @@ check "Cmd+Shift+T reopens the last closed tab first" '[[ -n "$(window_of "$U1")
 tabs reopen
 wait_for 10 '[[ -n "$(window_of "$U2")" ]]'
 check "then the one closed before it" '[[ -n "$(window_of "$U2")" ]]'
+# U1 sat after the shell tab, and U2 after U1.
+check "and both return to where they were" '[[ "$(tab_order)" == "$U1 $U2 $U3 " ]]'
+# A shell tab has no conversation, but closing it can be undone too.
+TMUX="$(t display -p '#{socket_path}'),0,0" bash "$REPO/scripts/tmux-move-tab.sh" main 1 end
+sleep 2  # Let the move's save land.
+t kill-window -t "$shell_win"
+sleep 0.7
+tabs reopen
+wait_for 10 '[[ "$(all_tabs)" == "$U1 $U2 $U3 shell " ]]'
+check "Cmd+Shift+T reopens a closed shell tab where it was moved" '[[ "$(all_tabs)" == "$U1 $U2 $U3 shell " ]]'
 
 echo "=== merge restore keeps your last shell ==="
 t kill-server

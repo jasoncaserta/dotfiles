@@ -222,7 +222,7 @@ Run `jason help` in a shell to print these key bindings in the terminal.
 | `Ctrl+Shift+Tab` | Previous tmux tab |
 | `Cmd+T` | New tmux tab |
 | `Cmd+W` | Close tmux tab |
-| `Cmd+Shift+T` | Reopen the last closed conversation |
+| `Cmd+Shift+T` | Reopen the last closed tab where it was |
 | `Cmd+Enter` | Toggle fullscreen |
 | `Cmd+Shift+Enter` | Zoom current split |
 | `Cmd+D` | New split right |
