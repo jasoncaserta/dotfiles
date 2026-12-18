@@ -224,8 +224,11 @@ _tmux_run_agent() {
   # The agent reports its own turns. Exiting the CLI isn't a completed task.
   _terminal_alert_started_at=-1
   # A restore types its command into the new shell. Clear it and the
-  # scrollback so the tab opens straight into the conversation.
-  if [[ -n "${DOTFILES_RESTORE:-}" ]]; then
+  # scrollback so the tab opens straight into the conversation. A refresh
+  # (tabs.py refresh, after an upgrade) keeps the tab's history.
+  if [[ "${DOTFILES_RESTORE:-}" == refresh ]]; then
+    print -P '%F{8}Restarted on the new version.%f'
+  elif [[ -n "${DOTFILES_RESTORE:-}" ]]; then
     printf '\e[H\e[2J\e[3J'
     [[ "$DOTFILES_RESTORE" == 1 ]] && \
       print -P '%F{yellow}No conversation ID was saved for this tab. Starting a fresh chat.%f'
@@ -243,8 +246,38 @@ _tmux_run_agent() {
         esac
       done
       [[ "$session" =~ '^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$' ]] || session=''
-      tmux set -wq -t "$win" @agent_state idle \; set -pq -t "$TMUX_PANE" @agent_cli "$provider" \; \
-        set -pq -t "$TMUX_PANE" @agent_session "$session"
+      # The binary this tab runs, so tabs.py refresh can tell when an upgrade
+      # replaced it: "COMMAND PATH:INODE:SIZE:MTIME".
+      local bin=${commands[$agent]-}
+      local -a st
+      if [[ -n "$bin" ]] && zmodload -F zsh/stat b:zstat 2>/dev/null && \
+          zstat -A st -- "${bin:A}" 2>/dev/null; then
+        # zstat's array order: device inode mode nlink uid gid rdev size atime mtime.
+        bin="$bin ${bin:A}:${st[2]}:${st[8]}:${st[10]}"
+      else
+        bin=''
+      fi
+      # A refresh resumes with only the conversation ID. Flag tabs started with
+      # more (a model, permission flags, a prompt), so it leaves them alone.
+      local -i extra=0
+      for (( i = 1; i <= $#; i++ )); do
+        case "${argv[i]}" in
+          resume|--resume|-r|--conversation) (( i++ )) ;;
+          --no-daemon|--continue) ;;  # The codex wrapper adds --no-daemon.
+          -c)
+            if [[ "$provider" == codex ]]; then
+              [[ "${argv[i+1]-}" == features.hooks=true ]] && (( i++ )) || extra=1
+            fi
+            ;;
+          *) extra=1 ;;
+        esac
+      done
+      # A refresh carries a ✓ or × you haven't acted on into the new process.
+      local state=idle
+      [[ "${DOTFILES_AGENT_STATE:-}" == (done|error) ]] && state=$DOTFILES_AGENT_STATE
+      tmux set -wq -t "$win" @agent_state "$state" \; set -pq -t "$TMUX_PANE" @agent_cli "$provider" \; \
+        set -pq -t "$TMUX_PANE" @agent_session "$session" \; set -pq -t "$TMUX_PANE" @agent_bin "$bin" \; \
+        set -pq -t "$TMUX_PANE" @agent_extra "$extra" \; set -puq -t "$TMUX_PANE" @agent_refresh_note
       _tabs_save
       if [[ -n "$session" && -z "${DOTFILES_RESTORE:-}" ]]; then
         local label=${${${provider/claude/Claude}/codex/Codex}/agy/Antigravity}
@@ -257,13 +290,18 @@ _tmux_run_agent() {
     command "$agent" "$@"
   } always {
     if [[ -n "$win" ]]; then
+      # tabs.py refresh restarts the CLI: it's no close to record or notify.
+      local refreshing=$(tmux show -wqv -t "$win" @agent_refreshing 2>/dev/null)
       tmux set -wuq -t "$win" @dotfiles_restore_keep_name \; \
         set -wuq -t "$win" @agent_state \; set -wuq -t "$win" @agent_name \; \
         set -wuq -t "$win" @agent_pane \; set -wuq -t "$win" @agent_probe \; set -wuq -t "$win" @agent_since \; \
-        set -puq -t "$TMUX_PANE" @agent_cli \; set -puq -t "$TMUX_PANE" @agent_session 2>/dev/null
-      # Record the exit now, so Cmd+Shift+T keeps the order of quick closes.
-      python3 "$(cat "$HOME/.config/dotfiles/path" 2>/dev/null)/scripts/tabs.py" closed >/dev/null 2>&1 &!
-      open -g "hammerspoon://dismissNotify?winKey=${win}&force=1" >/dev/null 2>&1 &!
+        set -puq -t "$TMUX_PANE" @agent_cli \; set -puq -t "$TMUX_PANE" @agent_session \; \
+        set -puq -t "$TMUX_PANE" @agent_bin \; set -puq -t "$TMUX_PANE" @agent_extra 2>/dev/null
+      if [[ -z "$refreshing" ]]; then
+        # Record the exit now, so Cmd+Shift+T keeps the order of quick closes.
+        python3 "$(cat "$HOME/.config/dotfiles/path" 2>/dev/null)/scripts/tabs.py" closed >/dev/null 2>&1 &!
+        open -g "hammerspoon://dismissNotify?winKey=${win}&force=1" >/dev/null 2>&1 &!
+      fi
     fi
   }
 }
@@ -541,3 +579,6 @@ case ":$PATH:" in
   *":$HOME/.local/bin:"*) ;;
   *) export PATH="$HOME/.local/bin:$PATH" ;;
 esac
+# claude at a fixed path (scripts/agent-update.sh), so macOS keeps one set of
+# privacy permissions for it across updates.
+[[ -x "$HOME/.local/share/dotfiles/bin/claude" ]] && path=("$HOME/.local/share/dotfiles/bin" $path)
