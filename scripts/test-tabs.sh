@@ -164,6 +164,41 @@ sleep 0.7
 tabs reopen
 wait_for 10 '[[ "$(all_tabs)" == "$U1 $U2 $U3 shell " ]]'
 check "Cmd+Shift+T reopens a closed shell tab where it was moved" '[[ "$(all_tabs)" == "$U1 $U2 $U3 shell " ]]'
+# Closed before the save lands, the second tab's left neighbour is already gone.
+sleep 2
+t kill-window -t "$(window_of "$U1")"
+sleep 0.3
+t kill-window -t "$(window_of "$U2")"
+sleep 0.7
+tabs reopen
+wait_for 10 '[[ -n "$(window_of "$U2")" ]]'
+tabs reopen
+wait_for 10 '[[ -n "$(window_of "$U1")" ]]'
+check "neighbours closed in quick succession come back in order" '[[ "$(all_tabs)" == "$U1 $U2 $U3 shell " ]]'
+shells_closed() {
+  python3 -c 'import json,sys; print(sum("shell" in t for t in json.load(open(sys.argv[1]))))' \
+    "$XDG_STATE_HOME/dotfiles/tabs/closed.json" 2>/dev/null || echo 0
+}
+before=$(shells_closed)
+sh_tab=$(t list-windows -t main -F '#{window_id}' | tail -1)
+t send-keys -t "$sh_tab" 'claude' Enter
+wait_for 5 '[[ "$(t display -p -t "$sh_tab" "#{@agent_cli}")" == claude ]]'
+sleep 2  # Let the save for the agent's start land.
+t kill-window -t "$sh_tab"
+sleep 2
+check "a shell tab that started an agent isn't also recorded as closed" '[[ "$(shells_closed)" == "$before" ]]'
+# More quick closes than the shell limit: the last one closed still comes back first.
+for i in 1 2 3 4 5 6; do mkdir -p "$TMP/burst$i"; t new-window -d -t main: -c "$TMP/burst$i"; done
+sleep 2
+for i in 1 2 3 4 5 6; do
+  t kill-window -t "$(t list-panes -s -t main -F '#{window_id} #{pane_current_path}' | awk -v d="/burst$i" 'substr($2, length($2) - length(d) + 1) == d { print $1 }')"
+  sleep 0.1
+done
+sleep 0.5
+tabs reopen
+wait_for 10 '[[ -n "$(t list-panes -s -t main -F "#{pane_current_path}" | grep burst)" ]]'
+check "a burst of shell closes reopens the last one first" \
+  '[[ "$(t list-panes -s -t main -F "#{pane_current_path}" | grep burst)" == */burst6 ]]'
 
 echo "=== merge restore keeps your last shell ==="
 t kill-server

@@ -153,11 +153,26 @@ def remember_closed(path):
     # is taken under the lock, so closes a moment apart stay in order.
     with state_lock("closed"):
         tabs = snapshot()
+        # Compare with the tabs seen at the last close or save, not the save
+        # file: that is written 1.5 s later, so quick closes would all compare
+        # with a list that still has the tabs closed a moment before.
+        seen = STATE_DIR / ("seen-" + path.name.removeprefix("tabs-"))
         try:
-            previous = load(path)
+            previous = load(seen if seen.exists() else path)
         except (OSError, ValueError):
+            previous = None
+        with tempfile.NamedTemporaryFile("w", dir=STATE_DIR, suffix=".tmp", delete=False) as tmp:
+            json.dump({"tabs": tabs}, tmp)
+        os.replace(tmp.name, seen)
+        for other in STATE_DIR.glob("seen-*.json"):
+            if other != seen:
+                other.unlink(missing_ok=True)  # An earlier server's.
+        if previous is None:
             return tabs
-        still_open = {key(t) for t in tabs}
+        # A shell's key outlives it while its pane does: an agent started in
+        # it, or another pane of its window became the active one.
+        live = tmux("list-panes", "-s", "-t", "=" + SESSION, "-F", "#{start_time}:#{pane_id}").split()
+        still_open = {key(t) for t in tabs} | set(live)
         # Note where each one sat, so reopening puts it back there: after the
         # tab to its left, or at the same position if that tab is gone too.
         gone = [dict(t, position=i, after=key(previous[i - 1]) if i else None)
