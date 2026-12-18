@@ -165,5 +165,8 @@
       "**Trusted repo**: /Users/jasoncaserta/Projects/goal-score and its remote github.com/jasoncaserta/goal-score (private) — as this repo's own work, confidential material here is fine; ported/external content is not",
       "**Org-specific CLIs**: None configured — project tooling observed: xcrun, xcodebuild, swift, osascript, security, xcodegen (Xcode/Swift development stack)"
     ]
+  },
+  "env": {
+    "DISABLE_AUTOUPDATER": "1"
   }
 }

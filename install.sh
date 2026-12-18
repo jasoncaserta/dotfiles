@@ -334,11 +334,22 @@ echo
 echo "Installing agent-update LaunchAgent..."
 au_plist="$HOME/Library/LaunchAgents/com.local.agent-update.plist"
 au_label="gui/$(id -u)/com.local.agent-update"
-sed -e "s|__HOME__|$HOME|g" -e "s|__DOTFILES__|$DOTFILES|g" \
-  "$DOTFILES/macos/agent-update/com.local.agent-update.plist" > "$au_plist"
-launchctl bootout "$au_label" 2>/dev/null || true
-launchctl bootstrap "gui/$(id -u)" "$au_plist"
-green "  loaded $au_label (log: ~/Library/Logs/agent-update.log)"
+au_new=$(sed -e "s|__HOME__|$HOME|g" -e "s|__DOTFILES__|$DOTFILES|g" \
+  "$DOTFILES/macos/agent-update/com.local.agent-update.plist")
+if [[ "$au_new" == "$(cat "$au_plist" 2>/dev/null)" ]] && launchctl print "$au_label" >/dev/null 2>&1; then
+  green "  already loaded: $au_label"
+else
+  # Unloading stops a run in progress, maybe mid-upgrade or between quitting
+  # a tab's CLI and resuming it. Wait for it to finish (up to 10 minutes).
+  for _ in $(seq 120); do
+    launchctl print "$au_label" 2>/dev/null | grep -q "state = running" || break
+    sleep 5
+  done
+  printf '%s\n' "$au_new" > "$au_plist"
+  launchctl bootout "$au_label" 2>/dev/null || true
+  launchctl bootstrap "gui/$(id -u)" "$au_plist"
+  green "  loaded $au_label (log: ~/Library/Logs/agent-update.log)"
+fi
 echo
 
 # ── Hammerspoon permissions ───────────────────────────────────────────────────

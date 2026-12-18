@@ -27,7 +27,8 @@ mkdir -p "$FAKE_BIN" "$ZDOTDIR" "$TMP/shell"
 
 # Fake CLIs: log the call, then stay running like a TUI.
 for cli in claude codex agy; do
-  printf '#!/bin/bash\nprintf "%%s %%s\\n" "$(basename "$0")" "$*" >> "$FAKE_AGENT_LOG"\nexec sleep 600\n' \
+  # FAKE_PROMPT, if set, is drawn as the CLI's input box.
+  printf '#!/bin/bash\nprintf "%%s %%s\\n" "$(basename "$0")" "$*" >> "$FAKE_AGENT_LOG"\n[[ -n "${FAKE_PROMPT:-}" ]] && printf "%%s\\n" "$FAKE_PROMPT"\nexec sleep 600\n' \
     > "$FAKE_BIN/$cli"
   chmod +x "$FAKE_BIN/$cli"
 done
@@ -595,37 +596,66 @@ echo "=== refresh moves idle tabs onto an upgraded CLI ==="
 t kill-server
 sleep 1
 start_server
+t set-environment -g FAKE_PROMPT '❯ '
 : > "$FAKE_AGENT_LOG"
-agent_tab() {  # agent_tab COMMAND: a new tab running it; prints the window ID
+U5=55555555-5555-4555-8555-555555555555
+U6=66666666-6666-4666-8666-666666666666
+shell_tab() {  # shell_tab: a new tab at its prompt; prints the window ID
   local w
   w=$(t new-window -d -P -F '#{window_id}' -t main: -c "$TMP/shell")
   wait_for 10 "[[ \"\$(t display -p -t $w '#{pane_current_command}')\" == zsh ]]"
+  echo "$w"
+}
+agent_tab() {  # agent_tab COMMAND: a new tab running it; prints the window ID
+  local w
+  w=$(shell_tab)
   t send-keys -t "$w" "$1" Enter
   echo "$w"
 }
-idle_win=$(agent_tab "claude --resume $U1")
+upgrade_claude() { cp "$FAKE_BIN/claude" "$TMP/claude.new" && mv "$TMP/claude.new" "$FAKE_BIN/claude"; }
+idle_win=$(shell_tab)
+t send-keys -t "$idle_win" 'echo history-marker-$((6*7))' Enter
+t send-keys -t "$idle_win" "claude --resume $U1" Enter
 other_win=$(agent_tab "codex resume $U2")
 busy_win=$(agent_tab "claude --resume $U3")
-wait_for 10 '[[ "$(wc -l < "$FAKE_AGENT_LOG")" -ge 3 ]]'
+draft_win=$(agent_tab "FAKE_PROMPT='❯ half-written prompt' claude --resume $U4")
+flags_win=$(agent_tab "claude --model opus --resume $U5")
+wait_for 10 '[[ "$(wc -l < "$FAKE_AGENT_LOG")" -ge 5 ]]'
 check "each agent tab records its CLI binary" \
   '[[ -n "$(t display -p -t "$idle_win" "#{@agent_bin}")" && -n "$(t display -p -t "$other_win" "#{@agent_bin}")" ]]'
-t rename-window -t "$idle_win" my-task
+t rename-window -t "$idle_win" -- -my-task
+t set -w -t "$idle_win" @agent_state done
 t set -w -t "$busy_win" @agent_state running
 old_bin=$(t display -p -t "$idle_win" '#{@agent_bin}')
-# An upgrade: a new file where the old one was.
-cp "$FAKE_BIN/claude" "$TMP/claude.new" && mv "$TMP/claude.new" "$FAKE_BIN/claude"
-DOTFILES_REFRESH_QUIET=0 DOTFILES_REFRESH_SEEN=0 tabs refresh >/dev/null
+check "a working tab holds back its CLI's upgrade" 'tabs busy claude'
+closed_before=$(closed_order)
+upgrade_claude
+DOTFILES_REFRESH_QUIET=0 DOTFILES_REFRESH_SEEN=0 tabs refresh > "$TMP/refresh.log"
 wait_for 10 '[[ "$(grep -c -- "--resume $U1" "$FAKE_AGENT_LOG")" == 2 ]]'
 check "an idle tab on the old CLI resumes its conversation" '[[ "$(grep -c -- "--resume $U1" "$FAKE_AGENT_LOG")" == 2 ]]'
 wait_for 5 '[[ "$(t display -p -t "$idle_win" "#{@agent_bin}")" != "$old_bin" && -n "$(t display -p -t "$idle_win" "#{@agent_bin}")" ]]'
 check "it stays in its tab, with its name, on the new binary" \
-  '[[ "$(window_of "$U1")" == "$idle_win" && "$(t display -p -t "$idle_win" "#{window_name}")" == my-task && "$(t display -p -t "$idle_win" "#{@agent_bin}")" != "$old_bin" ]]'
+  '[[ "$(window_of "$U1")" == "$idle_win" && "$(t display -p -t "$idle_win" "#{window_name}")" == -my-task && "$(t display -p -t "$idle_win" "#{@agent_bin}")" != "$old_bin" ]]'
+check "its ✓ survives" '[[ "$(t display -p -t "$idle_win" "#{@agent_state}")" == done ]]'
+check "its scrollback survives" 't capture-pane -p -S - -t "$idle_win" | grep -q history-marker-42'
+sleep 2  # The exit cleanup records closes in the background.
+check "it isn't recorded as closed" '[[ "$(closed_order)" == "$closed_before" ]]'
 check "a busy tab and a tab whose CLI didn't change keep running" \
   '[[ "$(grep -c -- "--resume $U3" "$FAKE_AGENT_LOG")" == 1 && "$(grep -c -- "resume $U2" "$FAKE_AGENT_LOG")" == 1 ]]'
+check "a tab with an unsent draft keeps running" \
+  '[[ "$(grep -c -- "--resume $U4" "$FAKE_AGENT_LOG")" == 1 ]] && grep -q "unsent draft" "$TMP/refresh.log"'
+check "a tab started with other flags keeps running" \
+  '[[ "$(grep -c -- "--resume $U5" "$FAKE_AGENT_LOG")" == 1 ]] && grep -q "arguments" "$TMP/refresh.log"'
+DOTFILES_REFRESH_QUIET=0 DOTFILES_REFRESH_SEEN=0 tabs refresh > "$TMP/refresh.log"
+check "a waiting tab's reason is logged once" '! grep -q "unsent draft" "$TMP/refresh.log"'
+quiet_win=$(agent_tab "claude --resume $U6")
+wait_for 10 'grep -q -- "--resume $U6" "$FAKE_AGENT_LOG"'
+upgrade_claude
 : > "$FAKE_AGENT_LOG"
 DOTFILES_REFRESH_SEEN=0 tabs refresh >/dev/null
 sleep 1
 check "a tab that printed recently is left alone" '[[ ! -s "$FAKE_AGENT_LOG" ]]'
+t set-environment -gu FAKE_PROMPT
 
 echo
 if (( FAILED )); then echo "FAILED"; exit 1; fi
