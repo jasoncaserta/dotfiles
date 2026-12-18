@@ -252,6 +252,18 @@ Mouse text selection is overridden so that releasing the mouse copies to clipboa
 
 ## macOS helpers
 
+### agent-update
+
+Keeps Claude Code, Codex and the Antigravity CLI current without `brew upgrade`. The `com.local.agent-update` LaunchAgent runs `scripts/agent-update.sh` every 10 minutes. Once an hour it upgrades whichever of the `claude-code@latest`, `claude-code` and `codex` casks are installed and runs `agy update`.
+
+Each run then calls `tabs.py refresh`, which moves agent tabs still on an old binary onto the new one: it quits the CLI and resumes the same conversation in the same tab. A tab is left alone while it works or waits on you, while it printed anything in the last minute (a working CLI redraws its timer every second), and while it's on a screen used in the last 30 minutes, so busy tabs move over once they go quiet.
+
+```bash
+bash scripts/agent-update.sh --now          # check for new versions right away
+tail -f ~/Library/Logs/agent-update.log
+launchctl bootout gui/$(id -u)/com.local.agent-update && rm ~/Library/LaunchAgents/com.local.agent-update.plist   # uninstall
+```
+
 ### bigfoot-thru
 
 The Behringer BIGFOOT mic is shared with a PC through a USB KVM. Each time it reconnects to the Mac, macOS turns its play-through ("Thru" in Audio MIDI Setup) back on, so you hear yourself in the headphones. `macos/bigfoot-thru/bigfoot-thru.swift` is a small LaunchAgent that watches for audio device changes and sets `kAudioDevicePropertyPlayThru` back to 0 on any device named "BIGFOOT".

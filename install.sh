@@ -331,6 +331,16 @@ if [[ -x "$bf_bin" ]]; then
 fi
 echo
 
+echo "Installing agent-update LaunchAgent..."
+au_plist="$HOME/Library/LaunchAgents/com.local.agent-update.plist"
+au_label="gui/$(id -u)/com.local.agent-update"
+sed -e "s|__HOME__|$HOME|g" -e "s|__DOTFILES__|$DOTFILES|g" \
+  "$DOTFILES/macos/agent-update/com.local.agent-update.plist" > "$au_plist"
+launchctl bootout "$au_label" 2>/dev/null || true
+launchctl bootstrap "gui/$(id -u)" "$au_plist"
+green "  loaded $au_label (log: ~/Library/Logs/agent-update.log)"
+echo
+
 # ── Hammerspoon permissions ───────────────────────────────────────────────────
 
 # Hammerspoon writes its own Accessibility state when its config loads. The

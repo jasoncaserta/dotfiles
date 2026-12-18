@@ -68,7 +68,7 @@ for path in Path("scripts").glob("*.py"):
     compile(path.read_bytes(), str(path), "exec")
 PY
   git config --file git/gitconfig.template --list >/dev/null
-  plutil -lint macos/bigfoot-thru/*.plist
+  plutil -lint macos/bigfoot-thru/*.plist macos/agent-update/*.plist
 }
 
 agent_configs() {

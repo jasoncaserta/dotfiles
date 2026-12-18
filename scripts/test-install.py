@@ -77,6 +77,13 @@ def check_install(home, repo, leader):
     assert plist["Label"] == name[:-6] and plist["KeepAlive"] and plist["RunAtLoad"], name
     binary = home / ".local/bin/bigfoot-thru"
     assert plist["ProgramArguments"] == [str(binary)] and os.access(binary, os.X_OK), binary
+
+    name = "com.local.agent-update.plist"
+    template = (repo / "macos/agent-update" / name).read_bytes()
+    plist = plistlib.loads((home / "Library/LaunchAgents" / name).read_bytes())
+    expected = template.replace(b"__HOME__", os.fsencode(home)).replace(b"__DOTFILES__", os.fsencode(repo))
+    assert plist == plistlib.loads(expected), "stale agent-update LaunchAgent"
+    assert plist["ProgramArguments"][-1] == str(repo / "scripts/agent-update.sh"), name
     print(f"{'Leader' if leader else 'Follower'} links, hooks, font and LaunchAgent OK")
 
 

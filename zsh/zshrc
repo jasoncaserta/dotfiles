@@ -243,8 +243,16 @@ _tmux_run_agent() {
         esac
       done
       [[ "$session" =~ '^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$' ]] || session=''
+      # The binary this tab runs, so tabs.py refresh can tell when an upgrade
+      # replaced it: "COMMAND PATH:INODE".
+      local bin=${commands[$agent]-} inode=''
+      if [[ -n "$bin" ]] && zmodload -F zsh/stat b:zstat 2>/dev/null && zstat -A inode +inode -- "${bin:A}" 2>/dev/null; then
+        bin="$bin ${bin:A}:$inode"
+      else
+        bin=''
+      fi
       tmux set -wq -t "$win" @agent_state idle \; set -pq -t "$TMUX_PANE" @agent_cli "$provider" \; \
-        set -pq -t "$TMUX_PANE" @agent_session "$session"
+        set -pq -t "$TMUX_PANE" @agent_session "$session" \; set -pq -t "$TMUX_PANE" @agent_bin "$bin"
       _tabs_save
       if [[ -n "$session" && -z "${DOTFILES_RESTORE:-}" ]]; then
         local label=${${${provider/claude/Claude}/codex/Codex}/agy/Antigravity}
@@ -260,7 +268,8 @@ _tmux_run_agent() {
       tmux set -wuq -t "$win" @dotfiles_restore_keep_name \; \
         set -wuq -t "$win" @agent_state \; set -wuq -t "$win" @agent_name \; \
         set -wuq -t "$win" @agent_pane \; set -wuq -t "$win" @agent_probe \; set -wuq -t "$win" @agent_since \; \
-        set -puq -t "$TMUX_PANE" @agent_cli \; set -puq -t "$TMUX_PANE" @agent_session 2>/dev/null
+        set -puq -t "$TMUX_PANE" @agent_cli \; set -puq -t "$TMUX_PANE" @agent_session \; \
+        set -puq -t "$TMUX_PANE" @agent_bin 2>/dev/null
       # Record the exit now, so Cmd+Shift+T keeps the order of quick closes.
       python3 "$(cat "$HOME/.config/dotfiles/path" 2>/dev/null)/scripts/tabs.py" closed >/dev/null 2>&1 &!
       open -g "hammerspoon://dismissNotify?winKey=${win}&force=1" >/dev/null 2>&1 &!

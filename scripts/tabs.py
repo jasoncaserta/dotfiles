@@ -14,11 +14,15 @@ restore only recreates windows and runs each provider's resume command.
                             --fresh (startup only) also reopens shell tabs and
                             replaces the session's empty first shell.
   tabs.py reopen            Reopen the most recently closed tab where it was (Cmd+Shift+T).
+  tabs.py refresh           Restart idle agent tabs whose CLI was upgraded, resuming the
+                            same conversation (scripts/agent-update.sh calls it).
 """
 import fcntl
 import json
 import os
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -37,6 +41,13 @@ SHELLS = ("zsh", "-zsh", "bash", "sh")
 SESSION_ID = re.compile(r"[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}", re.ASCII)
 RESUME = {"claude": "--resume", "codex": "resume", "agy": "--conversation"}
 SEP = "\x1f"
+# refresh leaves a tab alone while it works or waits on you, while it printed
+# anything in the last QUIET seconds (you may be reading or typing), and while
+# it's on a screen used in the last SEEN seconds.
+BUSY = ("running", "approval", "question")
+QUIET = int(os.environ.get("DOTFILES_REFRESH_QUIET", 60))
+SEEN = int(os.environ.get("DOTFILES_REFRESH_SEEN", 1800))
+NOT_CONTROL = "#{!=:#{client_control_mode},1}"
 
 
 def tmux(*args):
@@ -426,6 +437,97 @@ def restore(path=None, fresh=False):
     write_state()
 
 
+def installed(path):
+    # A CLI as path:inode. An upgrade moves the link (Homebrew) or replaces the file.
+    try:
+        real = os.path.realpath(path)
+        return f"{real}:{os.stat(real).st_ino}"
+    except OSError:
+        return ""
+
+
+def running(pane_pid):
+    # The binary a pane's CLI runs, as path:inode. Only for tabs started before
+    # the shell recorded @agent_bin.
+    pids = subprocess.run(["pgrep", "-P", pane_pid], capture_output=True, text=True).stdout.split()
+    for pid in pids:
+        out = subprocess.run(["lsof", "-a", "-p", pid, "-d", "txt", "-Fin"],
+                             capture_output=True, text=True).stdout.splitlines()
+        inode = next((l[1:] for l in out if l.startswith("i")), None)
+        path = next((l[1:] for l in out if l.startswith("n")), None)
+        if inode and path:
+            return f"{path}:{inode}"
+    return ""
+
+
+def stale(cli, recorded, pane_pid):
+    # recorded is "COMMAND PATH:INODE": the command as found on PATH when the
+    # CLI started, and the file it pointed to.
+    command, _, started = recorded.partition(" ")
+    if not started:
+        command, started = shutil.which(cli) or "", running(pane_pid)
+    now = installed(command) if command else ""
+    return bool(started and now and started != now)
+
+
+def at_shell(pane):
+    return tmux("display-message", "-p", "-t", pane, "#{pane_current_command}") in SHELLS
+
+
+def wait(condition, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if condition():
+            return True
+        time.sleep(0.2)
+    return condition()
+
+
+def restart(pane, wid, pane_pid, tab):
+    name = tmux("display-message", "-p", "-t", wid, "#{window_name}")
+    # The CLIs quit on a second Ctrl+C. The first clears any draft.
+    for _ in range(3):
+        if wait(lambda: at_shell(pane), 0.6):
+            break
+        tmux("send-keys", "-t", pane, "C-c")
+    if not wait(lambda: at_shell(pane), 3):
+        for pid in subprocess.run(["pgrep", "-P", pane_pid], capture_output=True, text=True).stdout.split():
+            try:
+                os.kill(int(pid), signal.SIGTERM)
+            except (OSError, ValueError):
+                pass
+    # The shell's exit cleanup clears the tab's agent marks; resume after it.
+    if not wait(lambda: at_shell(pane) and not tmux("display-message", "-p", "-t", pane, "#{@agent_cli}"), 10):
+        print(f"{pane}: {tab['cli']} didn't exit; left it running", flush=True)
+        return
+    tmux("set", "-wq", "-t", wid, "@dotfiles_restore_keep_name", "1",
+         ";", "set", "-pq", "-t", pane, "@agent_cli", tab["cli"],
+         ";", "set", "-pq", "-t", pane, "@agent_session", tab["session"],
+         ";", "rename-window", "-t", wid, name)
+    tmux("send-keys", "-t", pane, "-l", resume_command(tab))
+    tmux("send-keys", "-t", pane, "Enter")
+    print(f"{pane}: resumed {tab['cli']} {tab['session']} on the new version", flush=True)
+
+
+def refresh():
+    now = int(time.time())
+    seen = set()
+    for row in tmux("list-clients", "-f", NOT_CONTROL, "-F", "#{client_activity} #{window_id}").splitlines():
+        activity, wid = row.split(" ", 1)
+        if now - int(activity) < SEEN:
+            seen.add(wid)
+    fields = ["#{pane_id}", "#{window_id}", "#{pane_pid}", "#{@agent_cli}", "#{@agent_session}",
+              "#{@agent_bin}", "#{@agent_state}", "#{window_activity}"]
+    for row in tmux("list-panes", "-a", "-F", SEP.join(fields)).splitlines():
+        pane, wid, pane_pid, cli, session, recorded, state, activity = row.split(SEP)
+        if cli not in RESUME or not SESSION_ID.fullmatch(session):
+            continue
+        if state in BUSY or wid in seen or now - int(activity) < QUIET:
+            continue
+        if stale(cli, recorded, pane_pid):
+            restart(pane, wid, pane_pid, {"cli": cli, "session": session})
+
+
 if __name__ == "__main__":
     command, args = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else ("", [])
     try:
@@ -446,6 +548,9 @@ if __name__ == "__main__":
         elif command == "reopen" and not args:
             with state_lock("open"):
                 reopen()
+        elif command == "refresh" and not args:
+            with state_lock("open"):
+                refresh()
         else:
             sys.exit(__doc__)
     except subprocess.CalledProcessError:

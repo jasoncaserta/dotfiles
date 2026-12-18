@@ -591,6 +591,42 @@ sleep 1.5
 check "a command stopped with Ctrl+C sends no alert or ✓" \
   '[[ "$(notified)" == "$before" && -z "$(t display -p -t "$sh_win" "#{@agent_state}")" ]]'
 
+echo "=== refresh moves idle tabs onto an upgraded CLI ==="
+t kill-server
+sleep 1
+start_server
+: > "$FAKE_AGENT_LOG"
+agent_tab() {  # agent_tab COMMAND: a new tab running it; prints the window ID
+  local w
+  w=$(t new-window -d -P -F '#{window_id}' -t main: -c "$TMP/shell")
+  wait_for 10 "[[ \"\$(t display -p -t $w '#{pane_current_command}')\" == zsh ]]"
+  t send-keys -t "$w" "$1" Enter
+  echo "$w"
+}
+idle_win=$(agent_tab "claude --resume $U1")
+other_win=$(agent_tab "codex resume $U2")
+busy_win=$(agent_tab "claude --resume $U3")
+wait_for 10 '[[ "$(wc -l < "$FAKE_AGENT_LOG")" -ge 3 ]]'
+check "each agent tab records its CLI binary" \
+  '[[ -n "$(t display -p -t "$idle_win" "#{@agent_bin}")" && -n "$(t display -p -t "$other_win" "#{@agent_bin}")" ]]'
+t rename-window -t "$idle_win" my-task
+t set -w -t "$busy_win" @agent_state running
+old_bin=$(t display -p -t "$idle_win" '#{@agent_bin}')
+# An upgrade: a new file where the old one was.
+cp "$FAKE_BIN/claude" "$TMP/claude.new" && mv "$TMP/claude.new" "$FAKE_BIN/claude"
+DOTFILES_REFRESH_QUIET=0 DOTFILES_REFRESH_SEEN=0 tabs refresh >/dev/null
+wait_for 10 '[[ "$(grep -c -- "--resume $U1" "$FAKE_AGENT_LOG")" == 2 ]]'
+check "an idle tab on the old CLI resumes its conversation" '[[ "$(grep -c -- "--resume $U1" "$FAKE_AGENT_LOG")" == 2 ]]'
+wait_for 5 '[[ "$(t display -p -t "$idle_win" "#{@agent_bin}")" != "$old_bin" && -n "$(t display -p -t "$idle_win" "#{@agent_bin}")" ]]'
+check "it stays in its tab, with its name, on the new binary" \
+  '[[ "$(window_of "$U1")" == "$idle_win" && "$(t display -p -t "$idle_win" "#{window_name}")" == my-task && "$(t display -p -t "$idle_win" "#{@agent_bin}")" != "$old_bin" ]]'
+check "a busy tab and a tab whose CLI didn't change keep running" \
+  '[[ "$(grep -c -- "--resume $U3" "$FAKE_AGENT_LOG")" == 1 && "$(grep -c -- "resume $U2" "$FAKE_AGENT_LOG")" == 1 ]]'
+: > "$FAKE_AGENT_LOG"
+DOTFILES_REFRESH_SEEN=0 tabs refresh >/dev/null
+sleep 1
+check "a tab that printed recently is left alone" '[[ ! -s "$FAKE_AGENT_LOG" ]]'
+
 echo
 if (( FAILED )); then echo "FAILED"; exit 1; fi
 echo "All tab tests passed."
