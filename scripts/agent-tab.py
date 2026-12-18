@@ -271,7 +271,7 @@ def spin():
         except BlockingIOError:
             return
         # Connect only when something spins: attaching a client costs a little.
-        if not tmux("list-windows", "-a", "-F", "x", "-f", "#{m/r:^(running|approval|question)$,#{@agent_state}}"):
+        if not tmux("list-windows", "-a", "-F", "x", "-f", "#{m/r:^(running|background|approval|question)$,#{@agent_state}}"):
             return
         control = Control()
         try:
@@ -293,8 +293,7 @@ def spin_tabs():
         seen = set(tmux("list-clients", "-F", "#{session_id}", "-f", NOT_CONTROL).split())
         tabs = tmux("list-windows", "-a", "-F",
                     "#{session_id} #{@agent_pane} #{@agent_name} #{@agent_state} #{?@agent_probe,1,0} #{?@agent_since,#{@agent_since},0}",
-                    "-f", "#{||:#{==:#{@agent_state},running},"
-                          "#{||:#{==:#{@agent_state},approval},#{==:#{@agent_state},question}}}",
+                    "-f", "#{m/r:^(running|background|approval|question)$,#{@agent_state}}",
                     ";", "set", "-gq", "@agent_frame", next(frames))
         tabs = "\n".join(row.split(" ", 1)[1] for row in tabs.splitlines() if row.split(" ", 1)[0] in seen)
         if not tabs:
@@ -305,8 +304,11 @@ def spin_tabs():
                     continue
                 pane, agent, state, probed, since = row.split()
                 try:
-                    if agent == "Shell":
-                        continue  # zsh sets and clears a shell command's state.
+                    if agent == "Shell" or state == "background":
+                        # zsh sets and clears a shell command's state. Claude sits
+                        # at its prompt while a background subagent works, so its
+                        # screen says nothing; its next hook moves the tab on.
+                        continue
                     footer = screen_footer(pane)
                     # A new turn starts before its busy hint is drawn, while the
                     # last turn's "Interrupted" notice is still on screen.
@@ -327,7 +329,7 @@ def spin_tabs():
                 except subprocess.CalledProcessError:
                     continue  # Tab closed between list and capture.
             poll = time.monotonic() + 1
-        time.sleep(0.065 if " running" in tabs else 1)
+        time.sleep(0.065 if re.search(r" (running|background) ", tabs) else 1)
 
 
 def find_pane(agent, data):
@@ -423,6 +425,13 @@ def handle(pane, agent, event, data, probe=None):
             state = "idle"
         elif data.get("error") or reason.startswith(("ERROR", "MAX_")):
             state = "error"
+        elif any(isinstance(task, dict) and task.get("type") == "subagent"
+                 and task.get("status") == "running" for task in data.get("background_tasks") or []):
+            # Claude ended its turn but a background subagent still works. When
+            # it finishes, Claude starts a new turn (UserPromptSubmit), whose
+            # Stop gives the one finished alert. A background shell isn't
+            # counted: a dev server can run for hours.
+            state = "background"
         else:
             # A completed reply can end in '?' without blocking on user input.
             state = "done"
@@ -443,7 +452,7 @@ def handle(pane, agent, event, data, probe=None):
          ";", "set", "-wq", "-t", win, "@agent_probe",
          "1" if probe and state in ("question", "approval") else "0",
          ";", "set", "-wuq", "-t", win, "@needs_attention")
-    if state == "running" and not probe:
+    if state in ("running", "background") and not probe:
         tmux("run-shell", "-b", 'python3 "$DOTFILES_DIR/scripts/agent-tab.py" spin')
     if previous in ALERTS:
         subprocess.run(["open", "-g", "hammerspoon://dismissNotify?winKey=" + win + "&force=1"])

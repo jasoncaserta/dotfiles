@@ -372,6 +372,22 @@ PY
   check "$agent unread completion shows ✓" '[[ "$(t display -p -t "$pane" "#{E:@agent_mark}")" == *"✓"* ]]'
 done
 
+# Claude 2.1.352 lists unfinished work in Stop's background_tasks.
+pane=$claude_pane
+hook Claude running '{}'
+hook Claude stop '{"background_tasks": [{"id": "b1", "type": "shell", "status": "running"}]}'
+check "a background shell doesn't hold the tab" '[[ "$(t display -p -t "$pane" "#{@agent_state}")" == done ]]'
+hook Claude running '{}'
+alerts=$(grep -c showNotify "$FAKE_OPEN_LOG")
+hook Claude stop '{"background_tasks": [{"id": "a1", "type": "subagent", "status": "running"}]}'
+check "a background subagent keeps the tab spinning, dimmed" \
+  '[[ "$(t display -p -t "$pane" "#{@agent_state}")" == background && "$(t display -p -t "$pane" "#{E:@agent_mark}")" == *colour244* ]]'
+check "and sends no finished alert" '[[ "$(grep -c showNotify "$FAKE_OPEN_LOG")" == "$alerts" ]]'
+hook Claude running '{}'  # Claude's own turn once the subagent reports back.
+hook Claude stop '{"background_tasks": []}'
+check "the turn after it shows ✓ and alerts once" \
+  '[[ "$(t display -p -t "$pane" "#{@agent_state}")" == done && "$(grep -c showNotify "$FAKE_OPEN_LOG")" == $((alerts + 1)) ]]'
+
 check_footers() {
   python3 -B - "$REPO/scripts/agent-tab.py" <<'PY'
 import runpy, sys
