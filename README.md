@@ -258,10 +258,14 @@ Keeps Claude Code, Codex and the Antigravity CLI current without `brew upgrade`.
 
 Each run then calls `tabs.py refresh`, which moves agent tabs still on an old binary onto the new one: it quits the CLI and resumes the same conversation in the same tab. A tab is left alone while it works or waits on you, while it printed anything in the last minute (a working CLI redraws its timer every second), and while it's on a screen used in the last 30 minutes, so busy tabs move over once they go quiet.
 
+A CLI's upgrade waits while one of its tabs is working, since an upgrade deletes or replaces files the running version still loads. Tabs with an unsent draft, background commands or subagents, or launch flags a resume would drop are left alone too, and the log says why once.
+
+`claude` runs from a copy at `~/.local/share/dotfiles/bin/claude`, first on PATH. macOS keys a command-line program's privacy permissions (Privacy & Security) to its file path, and Homebrew puts each version in its own folder, so each update used to appear as a new app and ask again. Claude Code's own auto-updater is off (`DISABLE_AUTOUPDATER` in `claude/settings.json`).
+
 ```bash
 bash scripts/agent-update.sh --now          # check for new versions right away
 tail -f ~/Library/Logs/agent-update.log
-launchctl bootout gui/$(id -u)/com.local.agent-update && rm ~/Library/LaunchAgents/com.local.agent-update.plist   # uninstall
+launchctl bootout gui/$(id -u)/com.local.agent-update && rm -r ~/Library/LaunchAgents/com.local.agent-update.plist ~/.local/share/dotfiles/bin   # uninstall
 ```
 
 ### bigfoot-thru
