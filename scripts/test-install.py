@@ -109,7 +109,11 @@ def test_install(home, leader):
                CLANG_MODULE_CACHE_PATH=str(home.parent / "modules"),
                TMUX_TMPDIR=str(home), XDG_STATE_HOME=str(home / ".local/state"))
     (home / ".zshrc").write_text("# local shell\n")
-    if not leader:
+    if leader:
+        (home / ".zshrc.bak").write_text("older backup")
+    else:
+        (home / ".claude").mkdir()
+        (home / ".claude/settings.json").write_text('{"env":{"LOCAL":"keep"}}')
         (home / ".codex").mkdir()
         (home / ".codex/config.toml").write_text("# local model\n")
         (home / ".codex/hooks.json").write_text(
@@ -145,8 +149,16 @@ def test_install(home, leader):
             assert calls == expected, calls
         check_install(home, repo, leader)
         if leader:
-            assert (home / ".zshrc.bak").read_text() == "# local shell\n", "lost leader backup"
+            assert (home / ".zshrc.bak").read_text() == "older backup"
+            backup, = home.glob(".zshrc.bak.*")
+            assert backup.read_text() == "# local shell\n", "lost leader backup"
         else:
+            settings = home / ".claude/settings.json"
+            config = json.loads(settings.read_text())
+            assert config["env"]["LOCAL"] == "keep"
+            assert config["env"]["DISABLE_AUTOUPDATER"] == ("0" if flags else "1")
+            config["env"]["DISABLE_AUTOUPDATER"] = "0"
+            settings.write_text(json.dumps(config))
             assert (home / ".zshrc").read_text().startswith("# local shell\n"), "lost local shell"
             assert (home / ".codex/config.toml").read_text() == "# local model\n", "replaced local config"
             assert (home / ".codex/hooks.json").read_text().count('"local-hook"') == 1, "lost local hook"

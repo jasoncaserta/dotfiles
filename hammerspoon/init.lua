@@ -76,38 +76,16 @@ local function openGhosttyQuickTerminal()
 end
 
 local function updateActiveWinKey()
-    -- Get all client names sorted by most-recently-active first.
-    -- Skip control-mode clients: the tab spinner keeps one attached.
-    local out, _ = hs.execute(tmuxBin .. " list-clients -f '#{!=:#{client_control_mode},1}' -F '#{client_activity} #{client_name}' 2>/dev/null | sort -rn")
-    if not out or out:gsub("%s+", "") == "" then return end
-    local clients = {}
-    for line in out:gmatch("[^\n]+") do
-        local client = line:match("^%d+ (.+)$")
-        if client then
-            client = shellSanitize(client:gsub("%s+$", ""))
-            if client ~= "" then clients[#clients+1] = client end
+    -- Read each client's current window in the same query. Prefer a visible
+    -- pending alert, then fall back to the most recently active client.
+    local out = hs.execute(tmuxBin .. " list-clients -f '#{!=:#{client_control_mode},1}' -F '#{client_activity} #{window_id}' 2>/dev/null | sort -rn")
+    activeWinKey = nil
+    for wk in (out or ""):gmatch("@%d+") do
+        if pendingNotifications[wk] then
+            activeWinKey = wk
+            return
         end
-    end
-    if #clients == 0 then return end
-    -- When notifications are pending, scan all clients to find one showing the
-    -- pending window. Clicking a Ghostty tab does not update client_activity, so
-    -- the most-active client may not be the one the user just switched to.
-    if hasPendingNotifications() then
-        for _, client in ipairs(clients) do
-            local winId, _ = hs.execute(tmuxBin .. " display-message -c '" .. client .. "' -p '#{window_id}' 2>/dev/null")
-            winId = winId:gsub("%s+$", "")
-            local wk = extractWinKey(winId)
-            if wk ~= "" and pendingNotifications[wk] then
-                activeWinKey = wk
-                return
-            end
-        end
-    end
-    -- Fall back to most-active client's current window.
-    local winId, _ = hs.execute(tmuxBin .. " display-message -c '" .. clients[1] .. "' -p '#{window_id}' 2>/dev/null")
-    winId = winId:gsub("%s+$", "")
-    if winId ~= "" then
-        activeWinKey = extractWinKey(winId)
+        activeWinKey = activeWinKey or wk
     end
 end
 
@@ -140,18 +118,11 @@ end
 -- update tmux client_activity).
 function dismissVisiblePending()
     if not hasPendingNotifications() then return end
-    local out, _ = hs.execute(tmuxBin .. " list-clients -f '#{!=:#{client_control_mode},1}' -F '#{client_name}' 2>/dev/null")
-    if not out then return end
-    for client in out:gmatch("[^\n]+") do
-        client = shellSanitize(client:gsub("%s+$", ""))
-        if client ~= "" then
-            local winId, _ = hs.execute(tmuxBin .. " display-message -c '" .. client .. "' -p '#{window_id}' 2>/dev/null")
-            winId = winId:gsub("%s+$", "")
-            local wk = extractWinKey(winId)
-            if wk ~= "" and pendingNotifications[wk] and not stickyNotifications[wk] then
-                dismissNotify(wk)
-                hs.execute(tmuxBin .. " set-option -wuq -t '" .. wk .. "' @needs_attention 2>/dev/null; " .. tmuxBin .. " refresh-client -S 2>/dev/null")
-            end
+    local out = hs.execute(tmuxBin .. " list-clients -f '#{!=:#{client_control_mode},1}' -F '#{window_id}' 2>/dev/null")
+    for wk in (out or ""):gmatch("@%d+") do
+        if pendingNotifications[wk] and not stickyNotifications[wk] then
+            dismissNotify(wk)
+            hs.execute(tmuxBin .. " set-option -wuq -t '" .. wk .. "' @needs_attention 2>/dev/null; " .. tmuxBin .. " refresh-client -S 2>/dev/null")
         end
     end
 end
