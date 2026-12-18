@@ -44,7 +44,7 @@ SEP = "\x1f"
 # refresh leaves a tab alone while it works or waits on you, while it printed
 # anything in the last QUIET seconds (you may be reading or typing), and while
 # it's on a screen used in the last SEEN seconds.
-BUSY = ("running", "approval", "question")
+AT_REST = ("idle", "done", "error")
 QUIET = int(os.environ.get("DOTFILES_REFRESH_QUIET", 60))
 SEEN = int(os.environ.get("DOTFILES_REFRESH_SEEN", 1800))
 NOT_CONTROL = "#{!=:#{client_control_mode},1}"
@@ -537,7 +537,7 @@ def busy(pane, wid):
     activity = option(wid, "window_activity")
     if not activity.isdigit() or int(activity) <= 0:
         raise ValueError(f"cannot determine activity for {wid}")
-    return option(wid, "@agent_state") in BUSY or time.time() - int(activity) < QUIET
+    return option(wid, "@agent_state") not in AT_REST or time.time() - int(activity) < QUIET
 
 
 def on_screen(wid):

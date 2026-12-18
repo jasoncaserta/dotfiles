@@ -43,7 +43,7 @@ case $1 in
   display-message)
     case $* in
       *window_activity*) [[ $FAIL == activity ]] || echo 1 ;;
-      *agent_state*) echo done ;;
+      *agent_state*) echo "${STATUS-done}" ;;
       *agent_subs*) echo "$SUBS" ;;
     esac ;;
 esac
@@ -67,6 +67,7 @@ esac
     assert stable.read_bytes() == (home / "claude-v1").read_bytes() and not stable.is_symlink()
     assert "upgrade --cask claude-code@latest" in first and "agy update" in first
     assert "upgrade --cask codex" not in first and not (state / "tabs").exists()
+    assert "upgrade" not in run(STATUS="")
     second = run(CHILD="/bin/zsh")
     assert "upgrade" not in second and "claude-code@latest" not in second and "agy update" not in second
     for failure in ["update", "outdated", "other", "error", "activity", "inspect", "ps"]:
