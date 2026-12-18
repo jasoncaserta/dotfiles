@@ -51,21 +51,22 @@ def server_file():
 def snapshot():
     fields = ["#{window_index}", "#{window_active}", "#{window_name}", "#{pane_active}",
               "#{pane_current_path}", "#{@agent_cli}", "#{@agent_session}", "#{pane_id}",
-              "#{pane_current_command}", "#{history_size}", "#{@prompt_row}", "#{start_time}"]
+              "#{pane_current_command}", "#{history_size}", "#{@prompt_row}", "#{start_time}", "#{window_id}"]
     rows = tmux("list-panes", "-s", "-t", "=" + SESSION, "-F", SEP.join(fields)).splitlines()
     windows = {}
     panes = {}
     for row in rows:
-        index, active, name, pane_active, cwd, cli, session, pane, command, history, prompt, start = row.split(SEP)
+        index, active, name, pane_active, cwd, cli, session, pane, command, history, prompt, start, wid = row.split(SEP)
         tab = windows.setdefault(index, {"name": name, "active": active == "1"})
         # One tab per window: an agent pane wins, otherwise the active pane.
         if "cli" in tab or (pane_active != "1" and not cli):
             continue
         tab["cwd"] = cwd
         panes[index] = (pane, command, history, prompt)
-        # A shell tab has no conversation ID. Its pane, on this server, names it
-        # so closing it can be undone.
-        tab["shell"] = start + ":" + pane
+        # A shell tab has no conversation ID. Its window, on this server, names
+        # it so closing it can be undone. Not its pane: closing a split changes
+        # the active pane, and the tab isn't closed.
+        tab["shell"] = start + ":" + wid
         if cli in RESUME:
             tab["cli"] = cli
             del tab["shell"]
@@ -156,7 +157,7 @@ def remember_closed(path):
         # Compare with the tabs seen at the last close or save, not the save
         # file: that is written 1.5 s later, so quick closes would all compare
         # with a list that still has the tabs closed a moment before.
-        seen = STATE_DIR / ("seen-" + path.name.removeprefix("tabs-"))
+        seen = seen_file(path)
         try:
             previous = load(seen if seen.exists() else path)
         except (OSError, ValueError):
@@ -169,9 +170,8 @@ def remember_closed(path):
                 other.unlink(missing_ok=True)  # An earlier server's.
         if previous is None:
             return tabs
-        # A shell's key outlives it while its pane does: an agent started in
-        # it, or another pane of its window became the active one.
-        live = tmux("list-panes", "-s", "-t", "=" + SESSION, "-F", "#{start_time}:#{pane_id}").split()
+        # A shell's key outlives it while its window does: an agent started in it.
+        live = tmux("list-windows", "-t", "=" + SESSION, "-F", "#{start_time}:#{window_id}").split()
         still_open = {key(t) for t in tabs} | set(live)
         # Note where each one sat, so reopening puts it back there: after the
         # tab to its left, or at the same position if that tab is gone too.
@@ -184,6 +184,10 @@ def remember_closed(path):
         if closed != before:
             CLOSED.write_text(json.dumps(closed, indent=1))
         return tabs
+
+
+def seen_file(path):
+    return STATE_DIR / ("seen-" + path.name.removeprefix("tabs-"))
 
 
 def key(tab):
@@ -228,7 +232,7 @@ def reopen():
     # Save now: a tab closed a moment ago may still be waiting on the delayed save.
     write_state()
     open_tabs = set(tmux("list-panes", "-s", "-t", "=" + SESSION, "-F",
-                         "#{@agent_session} #{start_time}:#{pane_id}").split()) - {""}
+                         "#{@agent_session} #{start_time}:#{window_id}").split()) - {""}
     with state_lock("closed"):
         closed = load_closed()
         while closed:
@@ -245,7 +249,7 @@ def reopen():
 def place(tab):
     # new-window arguments that put a reopened tab back where it was closed.
     panes = tmux("list-panes", "-s", "-t", "=" + SESSION, "-F",
-                 "#{window_id} #{@agent_session} #{start_time}:#{pane_id}").splitlines()
+                 "#{window_id} #{@agent_session} #{start_time}:#{window_id}").splitlines()
     for row in panes:
         wid, *names = row.split(" ")
         if tab.get("after") and tab["after"] in names:
@@ -405,7 +409,17 @@ def restore(path=None, fresh=False):
         if tab.get("active"):
             active = wid
     if bootstrap and created:
-        tmux("kill-window", "-t", bootstrap)
+        # Not a tab you closed: drop it from the last tabs seen, under the lock
+        # the close hook waits on, so it isn't offered to reopen.
+        with state_lock("closed"):
+            seen = seen_file(server_file())
+            name = tmux("display-message", "-p", "#{start_time}") + ":" + bootstrap
+            try:
+                tabs_seen = [t for t in load(seen) if key(t) != name]
+                seen.write_text(json.dumps({"tabs": tabs_seen}))
+            except (OSError, ValueError):
+                pass
+            tmux("kill-window", "-t", bootstrap)
     if active:
         tmux("select-window", "-t", active)
     # Save now, so a tab closed in the next moment is still known to reopen.

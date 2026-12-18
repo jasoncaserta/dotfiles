@@ -117,13 +117,21 @@ check "killing the server keeps the saved state complete" '[[ "$(saved_sessions 
 
 echo "=== fresh restore ==="
 : > "$FAKE_AGENT_LOG"
+shells_closed() {
+  python3 -c 'import json,sys; print(sum("shell" in t for t in json.load(open(sys.argv[1]))))' \
+    "$XDG_STATE_HOME/dotfiles/tabs/closed.json" 2>/dev/null || echo 0
+}
+before=$(shells_closed)
 start_server
+tabs closed  # Note the startup shell as seen, as a save before the restore would.
 tabs restore --fresh "$TMP/saved.json"
 wait_for 15 '[[ "$(sessions)" == "$ALL " && "$(wc -l < "$FAKE_AGENT_LOG")" -ge 3 ]]'
 check "all conversations reopen" '[[ "$(sessions)" == "$ALL " ]]'
 check "each CLI gets its resume command" \
   'grep -q -- "--resume $U1" "$FAKE_AGENT_LOG" && grep -q -- "resume $U2" "$FAKE_AGENT_LOG" && grep -q -- "--conversation $U3" "$FAKE_AGENT_LOG"'
 check "empty startup shell is replaced, shell tab restored" '[[ "$(t list-windows -t main | wc -l | tr -d " ")" == 4 ]]'
+sleep 2
+check "the replaced startup shell isn't offered to reopen" '[[ "$(shells_closed)" == "$before" ]]'
 shell_win=$(t list-panes -s -t main -F '#{window_id} #{@agent_session}' | awk 'NF == 1 { print $1 }')
 wait_for 5 't capture-pane -p -t "$shell_win" | grep -q "^screen-marker-42"'
 check "a shell tab's output comes back" 't capture-pane -p -t "$shell_win" | grep -q "^screen-marker-42"'
@@ -175,10 +183,6 @@ wait_for 10 '[[ -n "$(window_of "$U2")" ]]'
 tabs reopen
 wait_for 10 '[[ -n "$(window_of "$U1")" ]]'
 check "neighbours closed in quick succession come back in order" '[[ "$(all_tabs)" == "$U1 $U2 $U3 shell " ]]'
-shells_closed() {
-  python3 -c 'import json,sys; print(sum("shell" in t for t in json.load(open(sys.argv[1]))))' \
-    "$XDG_STATE_HOME/dotfiles/tabs/closed.json" 2>/dev/null || echo 0
-}
 before=$(shells_closed)
 sh_tab=$(t list-windows -t main -F '#{window_id}' | tail -1)
 t send-keys -t "$sh_tab" 'claude' Enter
@@ -187,6 +191,15 @@ sleep 2  # Let the save for the agent's start land.
 t kill-window -t "$sh_tab"
 sleep 2
 check "a shell tab that started an agent isn't also recorded as closed" '[[ "$(shells_closed)" == "$before" ]]'
+split_tab=$(t new-window -d -P -F '#{window_id}' -t main: -c "$TMP/shell")
+split_pane=$(t split-window -P -F '#{pane_id}' -t "$split_tab" -c "$TMP/shell")
+tabs closed  # Note the tabs as seen with the split active, as a save would.
+t kill-pane -t "$split_pane"
+sleep 2
+check "closing a split, not its tab, isn't recorded as a closed tab" '[[ "$(shells_closed)" == "$before" ]]'
+t kill-window -t "$split_tab"
+sleep 2
+before=$(shells_closed)
 # More quick closes than the shell limit: the last one closed still comes back first.
 for i in 1 2 3 4 5 6; do mkdir -p "$TMP/burst$i"; t new-window -d -t main: -c "$TMP/burst$i"; done
 sleep 2
@@ -476,7 +489,7 @@ repo, base = sys.argv[1:]
 sock = base + "-1"
 def T(*a):
     return subprocess.run(["tmux", "-L", sock, *a], capture_output=True, text=True).stdout.strip()
-def drag(*a):
+def drag(*a):  # Fails on a nonzero exit: tmux would print it into the pane.
     env = dict(os.environ, TMUX=T("display", "-p", "#{socket_path}") + ",0,0")
     subprocess.run(["bash", repo + "/scripts/tmux-drag-tab.sh", *a], env=env, check=True)
 def attach(width, names):
@@ -525,6 +538,8 @@ check("tabs that don't fit show no mark", T("show", "-gv", "@tab_drop") == "")
 drag("drop", "main", client, "5", "3")
 settle()
 check("and a drop goes where tmux says", [n[3] for n in order()] == ["1", "2", "6", "3", "4", "5"])
+drag("drop", "main", client, "5", "")  # Below the bar, with nothing to go on.
+check("a drop below the bar then moves nothing", [n[3] for n in order()] == ["1", "2", "6", "3", "4", "5"])
 T("kill-server")
 assert not failures, failures
 PY
