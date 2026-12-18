@@ -52,4 +52,7 @@ elif [[ -n "$gap" ]]; then
   if (( gap < active )); then to=$(( gap + 1 )); else to=$gap; fi
 else exit 0
 fi
-[[ -n "$to" ]] && exec "$(dirname "$0")/tmux-move-tab.sh" "$session" "$active" "$to"
+# Nowhere to go (tabs that don't fit, dropped below the bar): end quietly, as
+# tmux prints a failing run-shell into the pane.
+[[ -n "$to" ]] || exit 0
+exec "$(dirname "$0")/tmux-move-tab.sh" "$session" "$active" "$to"
