@@ -306,7 +306,16 @@ _tmux_agent_once() {
     fi
   fi
   {
-    command "$agent" "$@"
+    command "$agent" "$@" || {
+      local rc=$?
+      if [[ $rc != 130 && -n "${DOTFILES_RESTORE:-}" && -n "$session" ]]; then
+        local resume=--resume
+        [[ "$agent" == codex ]] && resume=resume
+        [[ "$agent" == agy ]] && resume=--conversation
+        print -u2 -r -- "$agent exited with status $rc. Retry with $agent $resume $session"
+      fi
+      return "$rc"
+    }
   } always {
     if [[ -n "$win" ]]; then
       # tabs.py refresh restarts the CLI: it's no close to record or notify.
