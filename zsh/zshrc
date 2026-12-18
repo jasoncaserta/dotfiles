@@ -224,7 +224,9 @@ _tmux_run_agent() {
     _tmux_agent_once "$@"
     result=$?
     [[ -n "$refresh_session" ]] || return "$result"
-    local DOTFILES_RESTORE=refresh DOTFILES_AGENT_STATE="$refresh_state"
+    # Exported: agent-tab.py reads it from the CLI's hooks to keep the tab's name.
+    local -x DOTFILES_RESTORE=refresh
+    local DOTFILES_AGENT_STATE="$refresh_state"
     case "$1" in
       claude) set -- claude --resume "$refresh_session" ;;
       codex)  set -- codex -c features.hooks=true --no-daemon resume "$refresh_session" ;;
