@@ -1,0 +1,14 @@
+# expect: question
+? Choose Tea or Coffee:
+
+Question
+────────────────────────────────────────────────────────────────────────────────
+
+Question 1/1: Choose Tea or Coffee:
+
+> 1. Tea
+  2. Coffee
+  3. Write-in...
+
+  ↑/↓ Navigate · enter Select · esc Skip
+esc to cancel                                accept-edits · Gemini 4 Neon · high

@@ -9,6 +9,7 @@
 ## Checking changes
 
 - Run `bash scripts/tmux-check.sh` first when debugging tmux or zsh. It checks the server, hooks, saved tabs and shell syntax in one pass.
+- Use `bash scripts/test-all.sh` for a repo-wide check before and after updates. It compares versions with the last passing run and includes the tab suite.
 - Syntax-check zsh files with `zsh -n <file>`. Don't source them to test.
 - `zsh/p10k.zsh` is 95 KB. Search for the segment (`POWERLEVEL9K_<SEGMENT>_*`) and read only that range.
 

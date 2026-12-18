@@ -1,0 +1,12 @@
+# expect: approval
+  Would you like to run the following command?
+  Environment: local
+  Reason: Do you approve running /usr/bin/printf test-ok for the approval UI test?
+
+  $ /usr/bin/printf test-ok
+
+› 1. Yes, proceed (y)
+  2. Yes, and don't ask again for commands that start with `/usr/bin/printf test-ok` (p)
+  3. No, and tell Codex what to do differently (esc)
+
+  Press enter to confirm or esc to cancel

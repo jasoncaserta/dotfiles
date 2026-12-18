@@ -41,11 +41,11 @@ Launch `claude`, `codex`, or `agy` in its own tmux tab. On this Mac `gemini` als
 | Red × | Turn failed |
 | Logo and title only | Idle |
 
-Hammerspoon alerts you when an agent finishes, needs input, or fails while another tab or app has focus. Click an alert to return to its tab. A focused chat only updates its status. Viewing a result clears its unread marker. A question or approval stays marked until work resumes. Toggle quiet mode for agent alerts with `Ctrl+A`, then `Shift+M`. Ordinary shell notifications are separate.
+Hammerspoon alerts you when an agent finishes, needs input, or fails, even on the tab you're viewing, since a drawer left open isn't watching. Click an alert to return to its tab. A key or click in Ghostty clears the alert and unread marker for the tab you're on, and so does switching to the tab or reopening the drawer on it. A question or approval stays marked until work resumes. Toggle quiet mode for agent alerts with `Ctrl+A`, then `Shift+M`. Ordinary shell notifications are separate.
 
 The orange asterisk identifies Claude, the blue cloud identifies Codex, and the purple star identifies Antigravity. Other tabs show a grey terminal icon. The installer copies `ghostty/AgentTabs.ttf` to the user Fonts folder. Ghostty maps only U+F5000 (the [Codex outline](https://lobehub.com/icons/codex), [MIT license](ghostty/AgentTabs-LICENSE.txt)), U+F5001–U+F5010 (the rotating arc), U+F5011 (the Claude asterisk), U+F5012 (the Antigravity star) and U+F5013 (the terminal, the [Octicons](https://github.com/primer/octicons) outline from the Nerd Font, MIT license) to that font. The asterisk, star and terminal are drawn larger than the Nerd Font versions. To install just the font, run `./install.sh --tab-font` and reload Ghostty with `Cmd+Shift+,`.
 
-The shared handler in `scripts/agent-tab.py` uses Python 3 and the CLI hooks. It stores state per tmux window. For independent status, use one agent per window. During a turn, a local fallback checks the visible footer of Codex and Antigravity for prompts and failures that lack dedicated events. It discards the text immediately. Wording changes can cause missed or incorrect indicators.
+The shared handler in `scripts/agent-tab.py` uses Python 3 and the CLI hooks. It stores state per tmux window. For independent status, use one agent per window. During a turn, it checks the visible footer of Codex and Antigravity for prompts and failures and discards the text immediately. Codex keeps spinning during automatic review and shows `!` when its approval menu appears. Wording changes can cause missed or incorrect indicators.
 
 - Codex requires review of new or changed commands in `/hooks`. Review the entries that invoke `~/.notify.sh --agent Codex`. The unrelated Bash rewrite hook can stay disabled.
 - Inside tmux, local `codex` launches use `--no-daemon` to keep hooks tied to the launching pane. Shared-server hooks update a tab only if the conversation ID matches exactly one previously identified Codex pane. Remote and cloud launches skip the local wrapper. Use a new shell when relaunching an older Codex tab. A completed message ending in a question mark counts as a completed turn.
@@ -151,6 +151,29 @@ Use leader mode explicitly:
 
 To get updates as a follower: `git pull && ./install.sh`. Behavior changes are picked up by `git pull` alone; new features require re-running `install.sh`.
 
+## Checking updates
+
+On an existing installation, use `--upgrade` to run the suite, refresh Homebrew, upgrade the packages listed in `install.sh` and their required dependencies, then reapply the dotfiles and rerun the suite. The first run skips comparing installed copies such as the tab font with the repo, since a `git pull` leaves them stale until the dotfiles are reapplied. Ghostty and Hammerspoon are left to update themselves, since Homebrew could replace a newer version with its own. Homebrew still repairs other packages that depend on an upgraded library, and once the final check passes, the old versions of the upgraded packages are removed.
+
+```bash
+./install.sh --leader --upgrade  # leader Mac
+./install.sh --upgrade           # follower Mac
+```
+
+A failed first check stops the upgrade before Homebrew makes changes. If the final check fails, the command exits with an error and the updates stay installed. For a fresh install or to repair missing dependencies, omit `--upgrade`. The installer leaves separately managed agent CLIs alone.
+
+To check the installed checkout independently, for example after updating an agent CLI, run:
+
+```bash
+bash scripts/test-all.sh
+```
+
+The suite checks dependencies, config syntax, installed links and hooks, all 20 tab glyphs, and the BIGFOOT helper and LaunchAgent. It runs the installer twice in each of two temporary homes to check leader backups and follower upgrades. Those installs compile the Swift helper but stub out package installs, service changes, tmux reloads and opening System Settings. The tab tests use isolated tmux servers, saved screen samples and fake CLIs.
+
+Each group reports a result. A failed run exits nonzero and keeps the previous passing version list in `${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/test-versions.txt`. The next run shows what changed.
+
+After relevant updates, spot-check live CLI prompts in throwaway conversations, clicking a macOS notification, glyph rendering in Ghostty and the mic after a KVM reconnect. The automated tests can't verify those interactions.
+
 ## Post-install
 
 `install.sh` handles tmux plugin installation and config reload automatically. Two steps remain manual:
@@ -199,7 +222,7 @@ Run `jason help` in a shell to print these key bindings in the terminal.
 | `Ctrl+Shift+Tab` | Previous tmux tab |
 | `Cmd+T` | New tmux tab |
 | `Cmd+W` | Close tmux tab |
-| `Cmd+Shift+T` | Reopen the last closed conversation |
+| `Cmd+Shift+T` | Reopen the last closed tab where it was |
 | `Cmd+Enter` | Toggle fullscreen |
 | `Cmd+Shift+Enter` | Zoom current split |
 | `Cmd+D` | New split right |

@@ -165,27 +165,65 @@ function dismissAllNotify()
     end
 end
 
+-- A key or click in Ghostty means you've seen the tab you're on. Clear its
+-- alert, even an agent's, and its finished or failed mark the way switching
+-- to it does (tmux-attention.sh focus). An agent that finishes while the
+-- drawer sits open on its tab alerts, since an open drawer isn't watching.
+local attentionScript = (hs.execute("cat ~/.config/dotfiles/path 2>/dev/null"):gsub("%s+$", "")) .. "/scripts/tmux-attention.sh"
+local function dismissWatched()
+    if not hasPendingNotifications() then return end
+    -- Ask tmux, not macOS, whether Ghostty has the keyboard: the quick terminal
+    -- takes keys without becoming the frontmost app. A tmux client is focused
+    -- only while its Ghostty window has the keyboard.
+    local out, _ = hs.execute(tmuxBin .. " list-clients -f '#{&&:#{!=:#{client_control_mode},1},#{m:*focused*,#{client_flags}}}' -F '#{window_id}' 2>/dev/null")
+    for wk in (out or ""):gmatch("@%d+") do
+        if pendingNotifications[wk] then
+            hs.execute("PATH=" .. tmuxBin:match("(.*)/") .. ":$PATH '" .. attentionScript .. "' focus '" .. wk .. "'")
+            dismissNotify(wk, true)
+        end
+    end
+end
+
 -- Key watcher: on first keystroke in Ghostty, dismiss any visible pending notification.
--- Only active while Ghostty is the frontmost app (started/stopped by ghosttyWatcher).
-local keyTap = hs.eventtap.new({hs.eventtap.event.types.keyDown}, function(_event)
-    if not hasPendingNotifications() then return false end
+-- These watchers are globals, as muteTap is: Lua collects unreferenced locals and they stop.
+-- The checks run tmux on Hammerspoon's main thread, and an alert can stay
+-- pending while you type elsewhere, so check at most once a second: the first
+-- key at once, later ones in a single check when the second is up.
+local keyCheck = { timer = nil, again = false }
+local function checkAfterKey()
+    if keyCheck.timer then keyCheck.again = true return end
     -- Defer so the hs.execute calls in dismissVisiblePending run outside the
     -- synchronous eventtap callback context, where they are reliable.
-    hs.timer.doAfter(0.05, dismissVisiblePending)
+    keyCheck.timer = hs.timer.doAfter(0.05, function()
+        dismissVisiblePending()
+        dismissWatched()
+        keyCheck.timer = hs.timer.doAfter(1, function()
+            keyCheck.timer = nil
+            if keyCheck.again then
+                keyCheck.again = false
+                checkAfterKey()
+            end
+        end)
+    end)
+end
+keyTap = hs.eventtap.new({hs.eventtap.event.types.keyDown}, function(_event)
+    if not hasPendingNotifications() then return false end
+    checkAfterKey()
     return false
 end)
 
 -- Mouse click watcher: catches status-bar tab clicks that switch the tmux window.
 -- Re-queries the active window and dismisses its notification if pending.
-local clickTap = hs.eventtap.new({hs.eventtap.event.types.leftMouseUp}, function(_event)
+clickTap = hs.eventtap.new({hs.eventtap.event.types.leftMouseUp}, function(_event)
     if not hasPendingNotifications() then return false end
     updateActiveWinKey()
     dismissActiveIfPending()
+    hs.timer.doAfter(0.05, dismissWatched)
     return false
 end)
 
 -- App watcher: dismiss active window's notification when Ghostty gains focus.
-local ghosttyWatcher = hs.application.watcher.new(function(name, event, _app)
+ghosttyWatcher = hs.application.watcher.new(function(name, event, _app)
     if name ~= "Ghostty" then return end
     if event == hs.application.watcher.activated then
         dismissVisiblePending()
@@ -200,10 +238,18 @@ keyTap:start()
 clickTap:start()
 
 -- Notification helper invoked via the hammerspoon://showNotify URL event.
-function showNotify(title, message, windowId, sticky)
+function showNotify(title, message, windowId, sticky, silent)
     local winKey = "__bare__"
     if windowId and windowId ~= "" then
         winKey = extractWinKey(windowId)
+    end
+    if silent == "1" then
+        -- Quiet mode: no banner or sound, but keep the tab pending so a key or
+        -- click in it clears its mark (dismissWatched).
+        if pendingNotifications[winKey] then pendingNotifications[winKey]:withdraw() end
+        pendingNotifications[winKey] = { withdraw = function() end }
+        stickyNotifications[winKey] = true
+        return
     end
     -- Track which window has an active notification so keyTap can dismiss
     -- it without querying tmux first (handles the case where activeWinKey
@@ -255,7 +301,7 @@ urlEvent.bind("shownotify", function(_, params)
     local title = b64decode(params.title)
     local message = b64decode(params.message)
     local target = b64decode(params.target)
-    showNotify(title, message, target, params.sticky)
+    showNotify(title, message, target, params.sticky, params.silent)
 end)
 
 urlEvent.bind("dismissnotify", function(_, params)
@@ -271,6 +317,33 @@ end)
 urlEvent.bind("dismissallnotify", function()
     dismissAllNotify()
 end)
+
+-- TH80 knob click sends Mute: use it to toggle output between headphones
+-- (BIGFOOT) and speakers (KinMax). Catches Mute from every keyboard.
+local audioToggle = { "BIGFOOT", "KinMax USB Audio-B2" }
+-- Global, not local: Lua garbage-collects an unreferenced local and the tap stops.
+muteTap = hs.eventtap.new({hs.eventtap.event.types.systemDefined}, function(event)
+    local key = event:systemKey()
+    if key.key ~= "MUTE" then return false end
+    -- Only with both outputs present: elsewhere (a follower Mac, a laptop away
+    -- from the desk, the KVM switched away) Mute keeps its normal job.
+    local devices = {}
+    for i, name in ipairs(audioToggle) do
+        devices[i] = hs.audiodevice.findOutputByName(name)
+        if not devices[i] then return false end
+    end
+    if key.down and not key["repeat"] then
+        local current = hs.audiodevice.defaultOutputDevice()
+        local dev = (current and current:name() == audioToggle[1]) and devices[2] or devices[1]
+        if dev:setDefaultOutputDevice() then
+            dev:setDefaultEffectDevice()
+        else
+            hs.alert.show("Couldn't switch to " .. dev:name(), 1.5)
+        end
+    end
+    return true
+end)
+muteTap:start()
 
 -- install.sh can't read macOS's privacy database, so report Accessibility here.
 do

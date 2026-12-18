@@ -158,13 +158,23 @@ def name_resumed(pane, agent, session, data):
         tmux("rename-window", "-t", win, label)
 
 
-def screen_footer(pane):
+def prepare_footer(text):
     # Codex pads the space above its input box with blank rows. Count text lines only.
-    lines = [line for line in tmux("capture-pane", "-p", "-t", pane).splitlines() if line.strip()]
+    lines = [line for line in text.splitlines() if line.strip()]
     return "\n".join(lines[-14:]).lower()
 
 
+def screen_footer(pane):
+    return prepare_footer(tmux("capture-pane", "-p", "-t", pane))
+
+
 def screen_event(footer, agent):
+    # Codex 0.178 approval_overlay.rs: a decision list and its confirmation hint.
+    # https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/tui/src/bottom_pane/approval_overlay.rs
+    if (agent == "Codex"
+            and re.search(r"(?m)^[ \t›]*\d+\. (?:yes, |no, |decline and continue\b)", footer)
+            and re.search(r"(?m)^[ \t]*press \S+ to confirm or \S+ to cancel\b[^\n]*\Z", footer)):
+        return "approval"
     # Codex can keep working after the async question tool has returned.
     # Match the queue UI, never a question mark in the conversation.
     if agent == "Codex" and re.search(
@@ -172,17 +182,70 @@ def screen_event(footer, agent):
             r"[ \t]*\?[ \t]+[1-9]\d* questions?\b[^\n]*\n"
             r"[ \t]*\S+ to answer\b", footer):
         return "question"
-    if agent == "Antigravity" and re.search(r"(?:would you like to (?:run|allow|apply)|approval required|"
-                 r"allow (?:once|this time|for this task)|always (?:allow|proceed)|permission required)", footer):
-        return "approval"
-    if agent == "Antigravity" and re.search(r"(?:enter to (?:submit|select)|esc to cancel).*(?:tab to|arrow keys|skip question)", footer):
-        return "question"
+    if agent == "Antigravity":
+        # The last divider separates the live controls from conversation text.
+        # Short panes may show only the key hints, without a divider.
+        dialog = re.split(r"(?m)^[ \t]*─{3,}[ \t]*$", footer)[-1]
+        # Key hints from Herdr: https://github.com/herdrdev/herdr/blob/fc0f99a5c54e40e60270c4f91c20ebaef03bb924/distribution/agent-detection/antigravity.toml
+        hints = "\n".join(dialog.splitlines()[-2:])
+        if "navigate · tab amend" in hints:
+            return "approval"
+        if "navigate · enter select · esc skip" in hints:
+            return "question"
+        if re.search(r"would you like to (?:run|allow|apply)|approval required|"
+                     r"allow (?:once|this time|for this task)|always (?:allow|proceed)|permission required", dialog):
+            return "approval"
+        if re.search(r"(?:enter to (?:submit|select)|esc to cancel).*(?:tab to|arrow keys|skip question)", dialog):
+            return "question"
     # An earlier failure can stay on screen while a new turn shows its busy hint.
     if not re.search(r"esc to (?:interrupt|cancel)", footer) and re.search(r"(?m)^\s*[■⚠✗×! ]* *(?:you.ve hit your usage limit|quota exhausted|"
                  r"rate limit exceeded|error generating response|conversation failed|"
                  r"unexpected status (?:401|403|429|5\d\d))", footer):
         return "error"
     return ""
+
+
+def codex_finished(pane, since, paths):
+    # /review can skip Stop. A background terminal can also replace the
+    # "Worked for" line, so check the current conversation's last event.
+    session = tmux("display-message", "-p", "-t", pane, "#{@agent_session}")
+    if not SESSION_ID.fullmatch(session):
+        return False
+    if session not in paths:
+        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        path = next(home.glob(f"sessions/*/*/*/rollout-*-{session}.jsonl"), None)
+        if not path:
+            return False
+        paths[session] = path
+    try:
+        with paths[session].open("rb") as f:
+            size = f.seek(0, 2)
+            # Its size when this turn was first polled. completed_at counts whole
+            # seconds, so a turn that began in the second the last one ended
+            # can't tell that record from its own by time; only by what's new.
+            start = paths.setdefault((pane, since), size)
+            last = json.loads(last_line(f))
+        event = last.get("payload") or {}
+        return (last.get("type") == "event_msg" and event.get("type") == "task_complete"
+                and (event.get("completed_at", 0) > float(since) or size > start))
+    except (OSError, ValueError):
+        return False  # Missing, or its final record is still being written.
+
+
+def last_line(f):
+    # The file's last line, however long: a final record holds the turn's
+    # last message. Read back from the end in growing chunks until it starts.
+    pos = f.seek(0, 2)
+    data, size = b"", 8192
+    while pos:
+        step = min(size, pos)
+        pos -= step
+        f.seek(pos)
+        data = f.read(step) + data
+        if b"\n" in data.rstrip():
+            break
+        size *= 2
+    return data.rstrip().rsplit(b"\n", 1)[-1]
 
 
 def stopped(pane, agent, quiet, footer):
@@ -222,6 +285,7 @@ def spin_tabs():
     # Dotfiles Agent Tabs, 16 rotations of the same round-ended arc.
     frames = itertools.cycle(map(chr, range(0xF5001, 0xF5011)))
     poll = 0
+    codex_paths = {}
     quiet = {}  # Claude panes seen without a busy or prompt hint, by poll count.
     while True:
         # Waiting tabs are watched too: a denied prompt fires no hook.
@@ -254,6 +318,10 @@ def spin_tabs():
                     if agent == "Claude" or (state != "running" and probed != "1"):
                         continue
                     detected = screen_event(footer, agent)
+                    if (agent == "Codex" and state == "running" and not detected
+                            and not re.search(r"esc to (?:interrupt|cancel)", footer)
+                            and codex_finished(pane, since, codex_paths)):
+                        detected = "done"
                     if detected != state and (detected or state != "running"):
                         handle(pane, agent, detected or "running", {}, probe=state)
                 except subprocess.CalledProcessError:
@@ -331,7 +399,19 @@ def handle(pane, agent, event, data, probe=None):
     if probe and previous != probe:
         return
     state = event
-    if event == "resume":
+    if agent == "Codex" and event == "approval" and not probe:
+        # PermissionRequest runs before Codex chooses automatic or human review.
+        # Keep watching the pane. Only a visible approval dialog warrants an alert.
+        # The spinner watches only sessions with Ghostty attached; otherwise
+        # a watcher of its own looks for the dialog.
+        session_id = tmux("display-message", "-p", "-t", pane, "#{session_id}")
+        if session_id not in tmux("list-clients", "-F", "#{session_id}", "-f", NOT_CONTROL).split():
+            subprocess.Popen([sys.executable, __file__, "watch", pane], start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if previous in ("running", "approval", "question"):
+            return
+        state = "running"
+    elif event == "resume":
         # An unrelated tool can finish while the queued question is still open.
         # Only the footer watcher clears a wait that it detected.
         if previous not in ("approval", "question") or probed == "1":
@@ -354,10 +434,8 @@ def handle(pane, agent, event, data, probe=None):
             tmux("rename-window", "-t", win, label)
     if state == previous:
         return
-    visible = any(row.startswith(pane + " ") and "focused" in row.split(" ", 1)[1].split(",")
-                  for row in tmux("list-clients", "-F", "#{pane_id} #{client_flags}", "-f", NOT_CONTROL).splitlines())
-    if state == "done" and visible:
-        state = "idle"
+    # Alert even on the tab you're viewing: a drawer left open isn't watching.
+    # The mark and alert clear at your next key or click there (hammerspoon/init.lua).
     tmux("set", "-wq", "-t", win, "@agent_state", state,
          ";", "set", "-wq", "-t", win, "@agent_pane", pane,
          ";", "set", "-wq", "-t", win, "@agent_name", agent,
@@ -369,15 +447,39 @@ def handle(pane, agent, event, data, probe=None):
         tmux("run-shell", "-b", 'python3 "$DOTFILES_DIR/scripts/agent-tab.py" spin')
     if previous in ALERTS:
         subprocess.run(["open", "-g", "hammerspoon://dismissNotify?winKey=" + win + "&force=1"])
-    if state in ALERTS and not visible and quiet != "1":
+    if state in ALERTS:
+        # Quiet mode still tells Hammerspoon, silently, so your next key or
+        # click in the tab clears its mark.
         subprocess.run([str(HERE / "notify.sh"), agent, agent + " " + ALERTS[state], pane],
-                       env=dict(os.environ, AGENT_TAB_ALERT="1"))
+                       env=dict(os.environ, AGENT_TAB_ALERT="1", AGENT_TAB_SILENT="1" if quiet == "1" else "0"))
+
+
+def watch_approval(pane, wait=1.0, limit=120):
+    # A Codex approval while no Ghostty window is attached: check the screen
+    # each second, through Codex's automatic review, for its decision dialog.
+    # Stop once the turn moves on or a window attaches (the spinner takes over).
+    token = str(time.monotonic_ns())
+    tmux("set", "-pq", "-t", pane, "@approval_watch", token)
+    for _ in range(limit):
+        time.sleep(wait)
+        info = tmux("display-message", "-p", "-t", pane, "#{@approval_watch}|#{@agent_state}|#{session_id}")
+        current, state, session_id = info.split("|")
+        if current != token or state != "running":
+            return  # A newer watcher took over, or the turn moved on.
+        if session_id in tmux("list-clients", "-F", "#{session_id}", "-f", NOT_CONTROL).split():
+            return
+        detected = screen_event(screen_footer(pane), "Codex")
+        if detected:
+            handle(pane, "Codex", detected, {}, probe="running")
+            return
 
 
 if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["spin"]:
             spin()
+        elif sys.argv[1:2] == ["watch"] and len(sys.argv) == 3 and re.fullmatch(r"%\d+", sys.argv[2]):
+            watch_approval(sys.argv[2])
         elif sys.argv[1:2] == ["name"] and len(sys.argv) == 4 and sys.argv[2] in CLI \
                 and SESSION_ID.fullmatch(sys.argv[3]) and re.fullmatch(r"%\d+", os.environ.get("TMUX_PANE", "")):
             # Called by the zsh wrapper when a conversation is resumed by hand.

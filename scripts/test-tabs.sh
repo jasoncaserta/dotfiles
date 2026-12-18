@@ -21,7 +21,8 @@ export ZDOTDIR="$TMP/zdot"
 # of the test server must find nothing, never your real tabs.
 TMUX_TMPDIR="$(mktemp -d /tmp/tabs-test.XXXX)"
 export TMUX_TMPDIR
-unset TMUX TMUX_PANE DOTFILES_AGENT_PANE CLAUDE_JOB_DIR
+# A test launched from a restored agent inherits that agent's restore flag.
+unset TMUX TMUX_PANE DOTFILES_AGENT_PANE DOTFILES_RESTORE CLAUDE_JOB_DIR
 mkdir -p "$FAKE_BIN" "$ZDOTDIR" "$TMP/shell"
 
 # Fake CLIs: log the call, then stay running like a TUI.
@@ -33,6 +34,8 @@ done
 # No desktop notifications: notify.sh reaches Hammerspoon through `open`.
 printf '#!/bin/sh\necho "$*" >> "$FAKE_OPEN_LOG"\n' > "$FAKE_BIN/open"
 chmod +x "$FAKE_BIN/open"
+# Also cover commands launched directly by the test server, outside interactive zsh.
+export PATH="$FAKE_BIN:$PATH"
 # Load the real shell config, then put the fakes first on PATH.
 for f in .zshenv .zprofile; do
   printf '[[ -f "$HOME/%s" ]] && source "$HOME/%s"\n' "$f" "$f" > "$ZDOTDIR/$f"
@@ -54,12 +57,15 @@ start_server() {
   t set-environment -g DOTFILES_DIR "$REPO"
   wait_for 10 '[[ "$(t display -p -t main "#{pane_current_command}")" == zsh ]]'
 }
+all_tabs() { t list-windows -t main -F '#{window_id}' | while read -r w; do
+  t display -p -t "$w" '#{?#{@agent_session},#{@agent_session},shell}'; done | tr '\n' ' '; }
+tab_order() { t list-panes -s -t main -F '#{@agent_session}' | grep -v '^$' | tr '\n' ' '; }
 sessions() { t list-panes -s -t main -F '#{@agent_session}' | grep -v '^$' | sort | tr '\n' ' '; }
 window_of() { t list-panes -s -t main -F '#{window_id} #{@agent_session}' | awk -v s="$1" '$2 == s { print $1 }'; }
 state_file() { ls "$XDG_STATE_HOME"/dotfiles/tabs/tabs-*.json 2>/dev/null | head -1; }
 server_file() { echo "$XDG_STATE_HOME/dotfiles/tabs/tabs-$(t display -p '#{start_time}').json"; }
 closed_order() {
-  python3 -c 'import json,sys; print(" ".join(t["session"] for t in json.load(open(sys.argv[1]))))' \
+  python3 -c 'import json,sys; print(" ".join(t.get("session") or t["shell"] for t in json.load(open(sys.argv[1]))))' \
     "$XDG_STATE_HOME/dotfiles/tabs/closed.json" 2>/dev/null
 }
 saved_sessions() {
@@ -111,16 +117,27 @@ check "killing the server keeps the saved state complete" '[[ "$(saved_sessions 
 
 echo "=== fresh restore ==="
 : > "$FAKE_AGENT_LOG"
+shells_closed() {
+  python3 -c 'import json,sys; print(sum("shell" in t for t in json.load(open(sys.argv[1]))))' \
+    "$XDG_STATE_HOME/dotfiles/tabs/closed.json" 2>/dev/null || echo 0
+}
+before=$(shells_closed)
 start_server
+tabs closed  # Note the startup shell as seen, as a save before the restore would.
 tabs restore --fresh "$TMP/saved.json"
 wait_for 15 '[[ "$(sessions)" == "$ALL " && "$(wc -l < "$FAKE_AGENT_LOG")" -ge 3 ]]'
 check "all conversations reopen" '[[ "$(sessions)" == "$ALL " ]]'
 check "each CLI gets its resume command" \
   'grep -q -- "--resume $U1" "$FAKE_AGENT_LOG" && grep -q -- "resume $U2" "$FAKE_AGENT_LOG" && grep -q -- "--conversation $U3" "$FAKE_AGENT_LOG"'
 check "empty startup shell is replaced, shell tab restored" '[[ "$(t list-windows -t main | wc -l | tr -d " ")" == 4 ]]'
+sleep 2
+check "the replaced startup shell isn't offered to reopen" '[[ "$(shells_closed)" == "$before" ]]'
 shell_win=$(t list-panes -s -t main -F '#{window_id} #{@agent_session}' | awk 'NF == 1 { print $1 }')
 wait_for 5 't capture-pane -p -t "$shell_win" | grep -q "^screen-marker-42"'
 check "a shell tab's output comes back" 't capture-pane -p -t "$shell_win" | grep -q "^screen-marker-42"'
+# The new prompt comes after the rest of zshrc loads, so wait for it to be the
+# last line before counting prompts. A busy machine draws it late.
+wait_for 10 '[[ "$(t capture-pane -p -t "$shell_win" | grep -v "^[[:space:]]*$" | tail -1)" == *❯* ]]'
 check "with the old trailing prompt dropped" \
   '[[ "$(t capture-pane -p -t "$shell_win" | grep -c "^screen-marker-42")" == 1 &&
      "$(t capture-pane -p -t "$shell_win" | sed -n "/^screen-marker-42/,\$p" | grep -c "❯")" == 1 ]]'
@@ -145,6 +162,56 @@ check "Cmd+Shift+T reopens the last closed tab first" '[[ -n "$(window_of "$U1")
 tabs reopen
 wait_for 10 '[[ -n "$(window_of "$U2")" ]]'
 check "then the one closed before it" '[[ -n "$(window_of "$U2")" ]]'
+# U1 sat after the shell tab, and U2 after U1.
+check "and both return to where they were" '[[ "$(tab_order)" == "$U1 $U2 $U3 " ]]'
+# A shell tab has no conversation, but closing it can be undone too.
+TMUX="$(t display -p '#{socket_path}'),0,0" bash "$REPO/scripts/tmux-move-tab.sh" main 1 end
+sleep 2  # Let the move's save land.
+t kill-window -t "$shell_win"
+sleep 0.7
+tabs reopen
+wait_for 10 '[[ "$(all_tabs)" == "$U1 $U2 $U3 shell " ]]'
+check "Cmd+Shift+T reopens a closed shell tab where it was moved" '[[ "$(all_tabs)" == "$U1 $U2 $U3 shell " ]]'
+# Closed before the save lands, the second tab's left neighbour is already gone.
+sleep 2
+t kill-window -t "$(window_of "$U1")"
+sleep 0.3
+t kill-window -t "$(window_of "$U2")"
+sleep 0.7
+tabs reopen
+wait_for 10 '[[ -n "$(window_of "$U2")" ]]'
+tabs reopen
+wait_for 10 '[[ -n "$(window_of "$U1")" ]]'
+check "neighbours closed in quick succession come back in order" '[[ "$(all_tabs)" == "$U1 $U2 $U3 shell " ]]'
+before=$(shells_closed)
+sh_tab=$(t list-windows -t main -F '#{window_id}' | tail -1)
+t send-keys -t "$sh_tab" 'claude' Enter
+wait_for 5 '[[ "$(t display -p -t "$sh_tab" "#{@agent_cli}")" == claude ]]'
+sleep 2  # Let the save for the agent's start land.
+t kill-window -t "$sh_tab"
+sleep 2
+check "a shell tab that started an agent isn't also recorded as closed" '[[ "$(shells_closed)" == "$before" ]]'
+split_tab=$(t new-window -d -P -F '#{window_id}' -t main: -c "$TMP/shell")
+split_pane=$(t split-window -P -F '#{pane_id}' -t "$split_tab" -c "$TMP/shell")
+tabs closed  # Note the tabs as seen with the split active, as a save would.
+t kill-pane -t "$split_pane"
+sleep 2
+check "closing a split, not its tab, isn't recorded as a closed tab" '[[ "$(shells_closed)" == "$before" ]]'
+t kill-window -t "$split_tab"
+sleep 2
+before=$(shells_closed)
+# More quick closes than the shell limit: the last one closed still comes back first.
+for i in 1 2 3 4 5 6; do mkdir -p "$TMP/burst$i"; t new-window -d -t main: -c "$TMP/burst$i"; done
+sleep 2
+for i in 1 2 3 4 5 6; do
+  t kill-window -t "$(t list-panes -s -t main -F '#{window_id} #{pane_current_path}' | awk -v d="/burst$i" 'substr($2, length($2) - length(d) + 1) == d { print $1 }')"
+  sleep 0.1
+done
+sleep 0.5
+tabs reopen
+wait_for 10 '[[ -n "$(t list-panes -s -t main -F "#{pane_current_path}" | grep burst)" ]]'
+check "a burst of shell closes reopens the last one first" \
+  '[[ "$(t list-panes -s -t main -F "#{pane_current_path}" | grep burst)" == */burst6 ]]'
 
 echo "=== merge restore keeps your last shell ==="
 t kill-server
@@ -185,10 +252,13 @@ tabs reopen
 wait_for 10 '[[ -n "$(window_of "$U2")" ]]'
 check "Cmd+Shift+T reopens the tab closed last" '[[ -n "$(window_of "$U2")" && -z "$(window_of "$U1")" ]]'
 
-t send-keys -t "$exited" 'echo title-test' Enter
-wait_for 5 '[[ "$(t display -p -t "$exited" "#{window_name}")" == zsh ]]'
-check "restored tab returns to normal shell naming after exit" \
-  '[[ "$(t display -p -t "$exited" "#{window_name}#{@dotfiles_restore_keep_name}")" == zsh ]]'
+# The tab can already say zsh before echo runs and temporarily renames it.
+t send-keys -t "$exited" 'echo title-test-$((6*7))' Enter
+shell_title_restored() {
+  t capture-pane -p -t "$exited" | grep -q "^title-test-42" &&
+    [[ "$(t display -p -t "$exited" "#{window_name}#{@dotfiles_restore_keep_name}")" == zsh ]]
+}
+check "restored tab returns to normal shell naming after exit" 'wait_for 5 shell_title_restored'
 
 echo "=== a tab closed right after restore can be reopened ==="
 t kill-server
@@ -238,6 +308,8 @@ hook() {  # hook AGENT EVENT JSON
 hook Antigravity running "{\"conversationId\": \"$U3\"}"
 hook Antigravity approval "{\"conversationId\": \"$U3\", \"rootConversationId\": \"$U1\"}"
 check "a subagent's approval shows on the tab" '[[ "$(t display -p -t "$w" "#{@agent_state}")" == approval ]]'
+check "quiet mode still tells Hammerspoon, silently, so a key press can clear the mark" \
+  'grep showNotify "$FAKE_OPEN_LOG" | tail -1 | grep -q "sticky=1&silent=1"'
 hook Claude session "{\"session_id\": \"$U4\", \"source\": \"startup\"}"
 hook Claude stop "{\"session_id\": \"$U4\"}"
 check "a CLI started by the tab's agent doesn't take over the tab" \
@@ -275,9 +347,26 @@ for agent in Claude Codex Antigravity; do
   esac
   DOTFILES_CODEX_PANE="$pane" hook "$agent" question '{}'
   check "$agent question shows ?" '[[ "$(t display -p -t "$pane" "#{E:@agent_mark}")" == *"?"* ]]'
+  if [[ "$agent" == Codex ]]; then
+    DOTFILES_CODEX_PANE="$pane" hook Codex approval '{}'
+    check "Codex automatic review preserves an open question" '[[ "$(t display -p -t "$pane" "#{@agent_state}")" == question ]]'
+  fi
   DOTFILES_CODEX_PANE="$pane" hook "$agent" resume '{}'
   check "$agent resumes after an answer" '[[ "$(t display -p -t "$pane" "#{@agent_state}")" == running ]]'
   DOTFILES_CODEX_PANE="$pane" hook "$agent" approval '{}'
+  if [[ "$agent" == Codex ]]; then
+    check "Codex permission hook alone keeps spinning" '[[ "$(t display -p -t "$pane" "#{@agent_state}")" == running ]]'
+    # No attached client on this server. Replay the spinner's approval observation.
+    TMUX="$(t display -p '#{socket_path}'),0,0" python3 -B - "$REPO/scripts" "$pane" <<'PY'
+import runpy, sys
+from pathlib import Path
+scripts = Path(sys.argv[1])
+tab = runpy.run_path(str(scripts / "agent-tab.py"))
+screen = (scripts / "fixtures/screens/codex-approval.txt").read_text().split("\n", 1)[1]
+event = tab["screen_event"](tab["prepare_footer"](screen), "Codex")
+tab["handle"](sys.argv[2], "Codex", event, {}, probe="running")
+PY
+  fi
   check "$agent approval shows !" '[[ "$(t display -p -t "$pane" "#{E:@agent_mark}")" == *"!"* ]]'
   DOTFILES_CODEX_PANE="$pane" hook "$agent" stop '{}'
   check "$agent unread completion shows ✓" '[[ "$(t display -p -t "$pane" "#{E:@agent_mark}")" == *"✓"* ]]'
@@ -286,16 +375,185 @@ done
 check_footers() {
   python3 -B - "$REPO/scripts/agent-tab.py" <<'PY'
 import runpy, sys
-detect = runpy.run_path(sys.argv[1])["screen_event"]
+from pathlib import Path
+agent_tab = runpy.run_path(sys.argv[1])
+prepare = agent_tab["prepare_footer"]
+def detect(text, agent):
+    return agent_tab["screen_event"](prepare(text), agent)
+
+assert prepare("old\n" + "Busy\n\n" * 14) == "\n".join(["busy"] * 14)
 for count in ("1 question", "1 question · 10s", "2 questions"):
     footer = f"• working (esc to interrupt)\n• queued follow-up inputs\n  ? {count}\n    ⇧← to answer"
     assert detect(footer, "Codex") == "question"
 assert detect("what is your favorite color?\n? for shortcuts", "Codex") == ""
 assert detect("• queued follow-up inputs\n  1 message", "Codex") == ""
+assert detect("Reviewing command (3s • esc to interrupt)\n› Ask Codex to do anything", "Codex") == ""
+assert detect("› 1. Select model\n  Press enter to confirm or esc to cancel", "Codex") == ""
+assert detect("› 1. Yes, proceed (y)\n  Press enter to confirm or esc to cancel\n› Ask Codex", "Codex") == ""
+assert detect("  1. Yes, proceed (y)\n› 2. No, continue without running it (d)\n"
+              "  Press enter to confirm or esc to cancel or o to open thread", "Codex") == "approval"
 assert detect("allow for this task", "Antigravity") == "approval"
+assert detect("You've hit your usage limit\n─────\n>", "Codex") == "error"
+assert detect("You've hit your usage limit\nWorking (Esc to interrupt)", "Codex") == ""
+
+# Replay one spinner poll with a throwaway Codex transcript.
+import tempfile
+from unittest.mock import patch
+session = "00000000-0000-0000-0000-000000000001"
+def poll(footer):
+    rows = iter(["$1 %1 Codex running 0 100", ""])
+    def tmux(command, *args):
+        if command == "list-windows":
+            return next(rows)
+        return {"list-clients": "$1", "display-message": session, "capture-pane": footer}[command]
+    events = []
+    def handle(pane, agent, event, data, probe):
+        events.append(event)
+    spin = agent_tab["spin_tabs"]
+    with patch.dict(spin.__globals__, tmux=tmux, handle=handle):
+        spin()
+    return events
+
+with tempfile.TemporaryDirectory() as home, patch.dict("os.environ", CODEX_HOME=home):
+    path = Path(home) / "sessions/2026/12/17" / f"rollout-test-{session}.jsonl"
+    path.parent.mkdir(parents=True)
+    footer = "1 background terminal running · /ps to view · /stop to close\n› Ask Codex to do anything"
+    complete = '{"type":"event_msg","payload":{"type":"task_complete","completed_at":155}}\n'
+    path.write_text(complete.replace("155", "99"))
+    assert poll(footer) == []
+    path.write_text("x" * 9000 + "\n" + complete)
+    assert poll(footer) == ["done"]
+    big = complete.replace('"completed_at"', '"last_agent_message":"' + "y" * 20000 + '","completed_at"')
+    path.write_text("x" * 9000 + "\n" + big)
+    assert poll(footer) == ["done"]  # A final record longer than one read.
+    assert poll("Worked for 55s • 8:03 PM\n› Ask Codex to do anything") == ["done"]
+    assert poll("Working (esc to interrupt)\n" + footer) == []
+    path.write_text(complete + '{"type":"event_msg","payload":{"type":"task_started"}}\n')
+    assert poll(footer) == []
+    # A queued prompt can start a turn in the second the last one completed.
+    same = complete.replace("155", "100")
+    path.write_text(same)
+    assert poll(footer) == []  # The last turn's record isn't this one's.
+    finished, paths = agent_tab["codex_finished"], {}
+    with patch.dict(finished.__globals__, tmux=lambda *a: session):
+        assert not finished("%1", "100", paths)
+        path.write_text(same + '{"type":"event_msg","payload":{"type":"task_started"}}\n' + same)
+        assert finished("%1", "100", paths)  # One written since it was first polled.
+
+# With no Ghostty attached, a watcher finds Codex's approval dialog itself.
+dialog = "1. Yes, proceed\n2. No, and tell Codex what to do\nPress enter to confirm or esc to cancel"
+def watch(screens, clients=""):
+    screens = iter(screens)
+    events = []
+    def tmux(command, *args):
+        if command == "display-message":
+            return "%s|running|$1" % token[0]
+        if command == "set":
+            token[0] = args[-1]
+            return ""
+        return clients if command == "list-clients" else next(screens)
+    def handle(pane, agent, event, data, probe=None):
+        events.append((event, probe))
+    token = [""]
+    with patch.dict(agent_tab["watch_approval"].__globals__, tmux=tmux, handle=handle):
+        agent_tab["watch_approval"]("%1", wait=0, limit=5)
+    return events
+assert watch(["Working (esc to interrupt)", "Working (esc to interrupt)", dialog]) == [("approval", "running")]
+assert watch(["Working (esc to interrupt)"] * 5) == []
+assert watch([dialog], clients="$1") == []  # Attached: the spinner watches instead.
+
+quiet = {}
+def stopped(text):
+    return agent_tab["stopped"]("%1", "Claude", quiet, prepare(text))
+
+assert not stopped("Ready")
+assert not stopped("Esc to interrupt")
+assert not stopped("Ready")
+assert not stopped("Esc to cancel")
+assert not stopped("Ready")
+assert stopped("Ready")
+
+# Throwaway sessions with Antigravity 1.5.32 and Codex 0.178.0.
+screens = Path(sys.argv[1]).parent / "fixtures" / "screens"
+failures = []
+fixtures = sorted(screens.glob("*.txt"))
+assert fixtures, "Missing agent screen fixtures"
+for path in fixtures:
+    header, text = path.read_text().split("\n", 1)
+    agent = path.name.split("-", 1)[0].capitalize()
+    actual = detect(text, agent) or "none"
+    if header != f"# expect: {actual}":
+        failures.append(f"{path.name}: {header}, got {actual}")
+assert not failures, "\n".join(failures)
 PY
 }
-check "queued questions and permission prompts are distinct from ordinary output" check_footers
+check "agent screen prompts, errors and idle detection" check_footers
+
+echo "=== drag and drop ==="
+# A client in a pseudo-terminal: the drag script measures the tab bar against it.
+check_drag() {
+  python3 -B - "$REPO" "$SOCK-drag" <<'PY'
+import os, pty, subprocess, sys, time
+repo, base = sys.argv[1:]
+sock = base + "-1"
+def T(*a):
+    return subprocess.run(["tmux", "-L", sock, *a], capture_output=True, text=True).stdout.strip()
+def drag(*a):  # Fails on a nonzero exit: tmux would print it into the pane.
+    env = dict(os.environ, TMUX=T("display", "-p", "#{socket_path}") + ",0,0")
+    subprocess.run(["bash", repo + "/scripts/tmux-drag-tab.sh", *a], env=env, check=True)
+def attach(width, names):
+    T("-f", repo + "/tmux/tmux.conf", "new-session", "-d", "-s", "main", "-x", str(width), "-y", "10", "-n", names[0], "sh")
+    T("set-environment", "-g", "DOTFILES_DIR", repo)
+    for name in names[1:]:
+        T("new-window", "-d", "-n", name, "sh")
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvp("tmux", ["tmux", "-L", sock, "attach", "-t", "main"])
+    os.set_blocking(fd, False)
+    import fcntl, struct, termios
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 10, width, 0, 0))
+    for _ in range(50):
+        if T("list-clients"): break
+        time.sleep(0.1)
+    T("select-window", "-t", ":" + str(len(names)))
+    T("set", "-g", "@tab_dragging", "1")
+    return T("list-clients", "-F", "#{client_name}")
+def column(name):  # A column inside that tab.
+    x = 0
+    for row in T("list-windows", "-F", "#{window_name} #{w:#{?window_active,#{E:window-status-current-format},#{E:window-status-format}}}").splitlines():
+        n, width = row.split()
+        if n == name: return str(x + 2)
+        x += int(width)
+def order(): return T("list-windows", "-F", "#{window_name}").split()
+def settle(): time.sleep(0.5)
+failures = []
+def check(name, ok):
+    if not ok: failures.append(name)
+client = attach(100, ["a", "b", "c", "d"])
+drag("mark", "main", client, column("b"))
+check("over a tab to its left, the gap before it is marked", T("show", "-gv", "@tab_drop") == "1")
+drag("mark", "main", client, column("d"))
+check("over itself, nothing is marked", T("show", "-gv", "@tab_drop") == "")
+drag("drop", "main", client, column("b"), "")
+settle()
+check("a drop moves it into the gap", order() == ["a", "d", "b", "c"])
+drag("mark", "main", client, column("a"))
+check("a mark after the drop changes nothing", T("show", "-gv", "@tab_drop") == "")
+T("kill-server")
+sock = base + "-2"  # A fresh server: the last one may still be shutting down.
+client = attach(60, ["tab%d-with-a-really-long-name" % i for i in range(1, 7)])
+drag("mark", "main", client, "5")
+check("tabs that don't fit show no mark", T("show", "-gv", "@tab_drop") == "")
+drag("drop", "main", client, "5", "3")
+settle()
+check("and a drop goes where tmux says", [n[3] for n in order()] == ["1", "2", "6", "3", "4", "5"])
+drag("drop", "main", client, "5", "")  # Below the bar, with nothing to go on.
+check("a drop below the bar then moves nothing", [n[3] for n in order()] == ["1", "2", "6", "3", "4", "5"])
+T("kill-server")
+assert not failures, failures
+PY
+}
+check "drag marks, drops, and tabs that don't fit" check_drag
 
 echo "=== shell commands ==="
 sh_win=$(t new-window -d -P -F '#{window_id}' -t main: -c "$TMP/shell")
@@ -309,6 +567,12 @@ check "finishing on another tab leaves ✓, not !" \
   '[[ "$(t display -p -t "$sh_win" "#{@agent_state}#{@needs_attention}")" == done ]]'
 wait_for 3 'grep -q showNotify "$FAKE_OPEN_LOG" 2>/dev/null'
 check "and sends an alert" 'grep -q showNotify "$FAKE_OPEN_LOG" 2>/dev/null'
+t send-keys -t "$sh_win" 'sleep 3.5; false' Enter
+wait_for 7 '[[ "$(t display -p -t "$sh_win" "#{@agent_state}")" == error ]]'
+check "a failed command leaves ×, not ✓" '[[ "$(t display -p -t "$sh_win" "#{@agent_state}")" == error ]]'
+last_alert() { grep showNotify "$FAKE_OPEN_LOG" | tail -1 | sed 's/.*message=\([^&]*\).*/\1/; s/%2B/+/g; s/%2F/\//g; s/%3D/=/g' | base64 -d; }
+wait_for 3 'last_alert | grep -q "^failed (exit 1) after [0-9]s$"'
+check "and its alert says it failed" 'last_alert | grep -q "^failed (exit 1) after [0-9]s$"'
 t send-keys -t "$sh_win" 'true' Enter
 sleep 1.5
 check "a quick command doesn't spin" '[[ -z "$(t display -p -t "$sh_win" "#{@agent_state}")" ]]'
