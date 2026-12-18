@@ -315,6 +315,10 @@ muteTap = hs.eventtap.new({hs.eventtap.event.types.systemDefined}, function(even
     return true
 end)
 muteTap:start()
+-- macOS silently disables an event tap after a slow callback or sleep; restart it.
+muteTapWatchdog = hs.timer.doEvery(5, function()
+    if not muteTap:isEnabled() then muteTap:start() end
+end)
 
 -- install.sh can't read macOS's privacy database, so report Accessibility here.
 do
