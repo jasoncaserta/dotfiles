@@ -182,12 +182,16 @@ def remember_closed(path):
         previous = load(seen if seen.exists() else path)
     except (OSError, ValueError):
         previous = None
+    if previous is not None:
+        update_closed(previous, tabs)
     write_json(seen, {"tabs": tabs})
     for other in STATE_DIR.glob("seen-*.json"):
         if other != seen:
             other.unlink(missing_ok=True)  # An earlier server's.
-    if previous is None:
-        return tabs
+    return tabs
+
+
+def update_closed(previous, tabs):
     # A shell's key outlives it while its window does: an agent started in it.
     live = tmux("list-windows", "-t", "=" + SESSION, "-F", "#{start_time}:#{window_id}").split()
     still_open = {key(t) for t in tabs} | set(live)
@@ -201,7 +205,6 @@ def remember_closed(path):
     closed = trim(closed + [dict(t, active=False) for t in gone if key(t) not in known])
     if closed != before:
         write_json(CLOSED, closed)
-    return tabs
 
 
 def seen_file(path):
@@ -308,7 +311,7 @@ def checked_tabs(tabs):
             raise ValueError("Invalid tab")
         if tab.get("session") and (tab.get("cli") not in RESUME or not SESSION_ID.fullmatch(tab["session"])):
             raise ValueError("Invalid resume command")
-        if "position" in tab and not isinstance(tab["position"], int):
+        if "position" in tab and (not isinstance(tab["position"], int) or tab["position"] < 0):
             raise ValueError("Invalid tab position")
     return tabs
 
@@ -382,7 +385,7 @@ def open_tab(tab, where=()):
     cwd = tab.get("cwd") if os.path.isdir(tab.get("cwd") or "") else str(Path.home())
     env = []
     if (tab.get("screen") and tab.get("cli") not in RESUME
-            and tmux("show-window-options", "-gqv", "@save_screen") != "off"):
+            and tmux("show-options", "-gwqv", "@save_screen") != "off"):
         # The new shell prints this before its first prompt, then deletes it.
         screens = STATE_DIR / "screens"
         screens.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -390,8 +393,13 @@ def open_tab(tab, where=()):
         with tempfile.NamedTemporaryFile("w", dir=screens, suffix=".ansi", delete=False) as f:
             f.write(tab["screen"] + "\033[0m\n")
         env = ["-e", "DOTFILES_SCREEN=" + f.name]
-    wid, pane = tmux("new-window", "-d", "-P", "-F", "#{window_id} #{pane_id}",
-                     *(where or ["-t", "=" + SESSION + ":"]), *env, "-n", tab.get("name") or "zsh", "-c", cwd).split()
+    try:
+        wid, pane = tmux("new-window", "-d", "-P", "-F", "#{window_id} #{pane_id}",
+                         *(where or ["-t", "=" + SESSION + ":"]), *env, "-n", tab.get("name") or "zsh", "-c", cwd).split()
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        if env:
+            Path(f.name).unlink(missing_ok=True)
+        raise
     if tab.get("cli") in RESUME:
         if tab.get("session"):
             # Saved right away, before the CLI starts, so closing it can be undone.

@@ -289,8 +289,11 @@ _tmux_run_agent() {
   {
     command "$agent" "$@" || {
       local rc=$?
-      if [[ -n "${DOTFILES_RESTORE:-}" && -n "$session" ]]; then
-        print -u2 -r -- "$agent exited with status $rc. To retry the saved conversation, run: $agent $*"
+      if [[ $rc != 130 && -n "${DOTFILES_RESTORE:-}" && -n "$session" ]]; then
+        local resume=--resume
+        [[ "$agent" == codex ]] && resume=resume
+        [[ "$agent" == agy ]] && resume=--conversation
+        print -u2 -r -- "$agent exited with status $rc. Retry with $agent $resume $session"
       fi
       return "$rc"
     }

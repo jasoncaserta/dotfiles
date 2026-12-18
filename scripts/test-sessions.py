@@ -29,12 +29,18 @@ with TemporaryDirectory() as tmp:
             except OSError:
                 pass
             assert tabs.load_closed() == [{"shell": "1:@1"}]
+        with patch.object(tabs, "tmux", side_effect=["", OSError()]):
+            try:
+                tabs.open_tab({"screen": "private"})
+            except OSError:
+                pass
+            assert not list((state / "screens").iterdir())
         closed.write_text("truncated")
         assert tabs.load_closed() == []
         old = state / "tabs-1.json"
         tabs.write_json(old, {"tabs": [{"name": "shell"}]})
         assert tabs.load(old) == [{"name": "shell"}]
-        for data in ([], {"schema_version": 2}, {"tabs": [{"cli": "agy", "session": "invalid"}]}):
+        for data in ([], {"tabs": [{"position": -2}]}, {"schema_version": 2}, {"tabs": [{"cli": "agy", "session": "invalid"}]}):
             tabs.write_json(old, data)
             try:
                 tabs.load(old)
