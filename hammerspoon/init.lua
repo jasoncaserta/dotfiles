@@ -301,14 +301,20 @@ local audioToggle = { "BIGFOOT", "KinMax USB Audio-B2" }
 muteTap = hs.eventtap.new({hs.eventtap.event.types.systemDefined}, function(event)
     local key = event:systemKey()
     if key.key ~= "MUTE" then return false end
+    -- Only with both outputs present: elsewhere (a follower Mac, a laptop away
+    -- from the desk, the KVM switched away) Mute keeps its normal job.
+    local devices = {}
+    for i, name in ipairs(audioToggle) do
+        devices[i] = hs.audiodevice.findOutputByName(name)
+        if not devices[i] then return false end
+    end
     if key.down and not key["repeat"] then
         local current = hs.audiodevice.defaultOutputDevice()
-        local target = (current and current:name() == audioToggle[1]) and audioToggle[2] or audioToggle[1]
-        local dev = hs.audiodevice.findOutputByName(target)
-        if dev and dev:setDefaultOutputDevice() then
+        local dev = (current and current:name() == audioToggle[1]) and devices[2] or devices[1]
+        if dev:setDefaultOutputDevice() then
             dev:setDefaultEffectDevice()
         else
-            hs.alert.show("Output not found: " .. target, 1.5)
+            hs.alert.show("Couldn't switch to " .. dev:name(), 1.5)
         end
     end
     return true
