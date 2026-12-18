@@ -162,6 +162,7 @@ if [[ -f "$baseline" ]] && ! cmp -s "$baseline" "$tmp/versions"; then
 fi
 check "Shell, Python, Git and plist syntax" syntax
 check "Agent configs" agent_configs
+check "Automatic CLI updates" python3 -B scripts/test-updates.py
 check "Hammerspoon Lua" lua_syntax
 check "Ghostty config" /Applications/Ghostty.app/Contents/MacOS/ghostty +validate-config --config-file="$PWD/ghostty/config"
 check "Tab font and glyphs" tab_font

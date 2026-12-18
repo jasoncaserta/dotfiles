@@ -257,7 +257,9 @@ Mouse text selection is overridden so that releasing the mouse copies to clipboa
 
 Keeps Claude Code, Codex and the Antigravity CLI current without `brew upgrade`. The `com.local.agent-update` LaunchAgent runs `scripts/agent-update.sh` every 10 minutes. Once an hour it upgrades whichever of the `claude-code@latest`, `claude-code` and `codex` casks are installed and runs `agy update`.
 
-Each run then calls `tabs.py refresh`, which moves agent tabs still on an old binary onto the new one: it quits the CLI and resumes the same conversation in the same tab. A tab is left alone while it works or waits on you, while it printed anything in the last minute (a working CLI redraws its timer every second), and while it's on a screen used in the last 30 minutes, so busy tabs move over once they go quiet.
+Choose a mode by writing `refresh` (default), `upgrade` (install updates without restarting tabs), or `off` to `~/.config/dotfiles/agent-update-mode`. This also applies to manual `--now` runs. Each CLI has its own hourly check. Busy tabs, active subagents, background shell commands and inspection errors defer that CLI’s upgrade. Deferred and failed checks retry at the next ten-minute run.
+
+In `refresh` mode each run then calls `tabs.py refresh`, which moves agent tabs still on an old binary onto the new one: it quits the CLI and resumes the same conversation in the same tab. A tab is left alone while it works or waits on you, while it printed anything in the last minute (a working CLI redraws its timer every second), and while it's on a screen used in the last 30 minutes, so busy tabs move over once they go quiet.
 
 A CLI's upgrade waits while one of its tabs is working, since an upgrade deletes or replaces files the running version still loads. Tabs with an unsent draft, background commands or subagents, or launch flags a resume would drop are left alone too, and the log says why once.
 
