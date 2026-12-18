@@ -39,3 +39,8 @@ with patch.object(tabs, "tmux") as tmux, patch.object(tabs, "installed", return_
     tabs.restart(*job, "/cli new")
     assert [call.args[-1] for call in tmux.call_args_list if call.args[0] == "send-keys"] == ["C-c"]
     assert "couldn't verify" in log.getvalue() and "launched updated" not in log.getvalue()
+
+# A new turn or approval after the first Ctrl+C must suppress the second.
+for state in ("running", "approval", "question", "", "unknown"):
+    with patch.object(tabs, "option", return_value=state):
+        assert tabs.why_not("%1", "@1", 456, "claude", exiting=True) == "busy"
