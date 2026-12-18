@@ -26,9 +26,27 @@ unset TMUX TMUX_PANE DOTFILES_AGENT_PANE DOTFILES_RESTORE CLAUDE_JOB_DIR
 mkdir -p "$FAKE_BIN" "$ZDOTDIR" "$TMP/shell"
 
 # Fake CLIs: log the call, then stay running like a TUI.
+mkdir -p "$FAKE_BIN/jobs"
+# Give the foreground job its CLI's name. For the refresh test it prompts
+# on the first Ctrl+C and exits only on the second, like the real programs.
+DEVELOPER_DIR=/Library/Developer/CommandLineTools cc -x c -o "$FAKE_BIN/jobs/sleep" - <<'C' || exit 1
+#include <unistd.h>
+#include <signal.h>
+#include <stdlib.h>
+void arm(int sig) {
+    signal(SIGINT, SIG_DFL);
+    const char msg[] = "Press Ctrl+C again to exit\n";
+    write(1, msg, sizeof msg - 1);
+}
+int main(void) {
+    if (getenv("FAKE_PROMPT")) signal(SIGINT, arm);
+    for (;;) pause();
+}
+C
 for cli in claude codex agy; do
+  cp "$FAKE_BIN/jobs/sleep" "$FAKE_BIN/jobs/$cli"
   # FAKE_PROMPT, if set, is drawn as the CLI's input box.
-  printf '#!/bin/bash\nprintf "%%s %%s\\n" "$(basename "$0")" "$*" >> "$FAKE_AGENT_LOG"\n[[ -n "${FAKE_PROMPT:-}" ]] && printf "%%s\\n" "$FAKE_PROMPT"\nexec sleep 600\n' \
+  printf '#!/bin/bash\nprintf "%%s %%s\\n" "$(basename "$0")" "$*" >> "$FAKE_AGENT_LOG"\n[[ -n "${FAKE_PROMPT:-}" ]] && printf "─────────\\n%%s\\n─────────\\n" "$FAKE_PROMPT"\nexec "$FAKE_BIN/jobs/$(basename "$0")" 600\n' \
     > "$FAKE_BIN/$cli"
   chmod +x "$FAKE_BIN/$cli"
 done
@@ -675,6 +693,7 @@ check "a command stopped with Ctrl+C sends no alert or ✓" \
   '[[ "$(notified)" == "$before" && -z "$(t display -p -t "$sh_win" "#{@agent_state}")" ]]'
 
 echo "=== refresh moves idle tabs onto an upgraded CLI ==="
+check "refresh refuses ambiguous input, changed jobs and unverified launches" 'python3 -B "$REPO/scripts/test-refresh.py"'
 t kill-server
 sleep 1
 start_server
@@ -715,6 +734,7 @@ upgrade_claude
 DOTFILES_REFRESH_QUIET=0 DOTFILES_REFRESH_SEEN=0 tabs refresh > "$TMP/refresh.log"
 wait_for 10 '[[ "$(grep -c -- "--resume $U1" "$FAKE_AGENT_LOG")" == 2 ]]'
 check "an idle tab on the old CLI resumes its conversation" '[[ "$(grep -c -- "--resume $U1" "$FAKE_AGENT_LOG")" == 2 ]]'
+check "refresh confirms the replacement CLI started" 'grep -q "launched updated claude" "$TMP/refresh.log"'
 wait_for 5 '[[ "$(t display -p -t "$idle_win" "#{@agent_bin}")" != "$old_bin" && -n "$(t display -p -t "$idle_win" "#{@agent_bin}")" ]]'
 check "it stays in its tab, with its name, on the new binary" \
   '[[ "$(window_of "$U1")" == "$idle_win" && "$(t display -p -t "$idle_win" "#{window_name}")" == -my-task && "$(t display -p -t "$idle_win" "#{@agent_bin}")" != "$old_bin" ]]'
