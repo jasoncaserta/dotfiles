@@ -430,6 +430,15 @@ with tempfile.TemporaryDirectory() as home, patch.dict("os.environ", CODEX_HOME=
     assert poll("Working (esc to interrupt)\n" + footer) == []
     path.write_text(complete + '{"type":"event_msg","payload":{"type":"task_started"}}\n')
     assert poll(footer) == []
+    # A queued prompt can start a turn in the second the last one completed.
+    same = complete.replace("155", "100")
+    path.write_text(same)
+    assert poll(footer) == []  # The last turn's record isn't this one's.
+    finished, paths = agent_tab["codex_finished"], {}
+    with patch.dict(finished.__globals__, tmux=lambda *a: session):
+        assert not finished("%1", "100", paths)
+        path.write_text(same + '{"type":"event_msg","payload":{"type":"task_started"}}\n' + same)
+        assert finished("%1", "100", paths)  # One written since it was first polled.
 
 # With no Ghostty attached, a watcher finds Codex's approval dialog itself.
 dialog = "1. Yes, proceed\n2. No, and tell Codex what to do\nPress enter to confirm or esc to cancel"

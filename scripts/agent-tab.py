@@ -219,10 +219,15 @@ def codex_finished(pane, since, paths):
         paths[session] = path
     try:
         with paths[session].open("rb") as f:
+            size = f.seek(0, 2)
+            # Its size when this turn was first polled. completed_at counts whole
+            # seconds, so a turn that began in the second the last one ended
+            # can't tell that record from its own by time; only by what's new.
+            start = paths.setdefault((pane, since), size)
             last = json.loads(last_line(f))
         event = last.get("payload") or {}
         return (last.get("type") == "event_msg" and event.get("type") == "task_complete"
-                and event.get("completed_at", 0) >= float(since))
+                and (event.get("completed_at", 0) > float(since) or size > start))
     except (OSError, ValueError):
         return False  # Missing, or its final record is still being written.
 
