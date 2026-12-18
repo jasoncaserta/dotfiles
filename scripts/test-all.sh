@@ -147,6 +147,8 @@ tmux_config() {
   tmux -L config source-file "$PWD/tmux/tmux.conf"
   [[ "$(tmux -L config show-window-options -gv window-status-current-style)" == default ]] ||
     { echo "Active tab should use the configured colors without tmux's underline"; return 1; }
+  [[ "$(tmux -L config show-window-options -gv window-status-bell-style)" == default ]] ||
+    { echo "A bell should leave the gap between tabs unchanged"; return 1; }
 }
 
 tabs() {

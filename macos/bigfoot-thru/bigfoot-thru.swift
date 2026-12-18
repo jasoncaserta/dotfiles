@@ -9,20 +9,28 @@ func addr(_ sel: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope,
   AudioObjectPropertyAddress(mSelector: sel, mScope: scope, mElement: el)
 }
 
+func readOK(_ status: OSStatus, _ property: String) -> Bool {
+  if status == noErr { return true }
+  print("\(Date()) cannot read \(property) (status \(status))")
+  return false
+}
+
 func devices() -> [AudioDeviceID] {
   var a = addr(kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal)
   var size: UInt32 = 0
-  AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &size)
+  let system = AudioObjectID(kAudioObjectSystemObject)
+  guard readOK(AudioObjectGetPropertyDataSize(system, &a, 0, nil, &size), "device count"), size > 0 else { return [] }
   var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
-  AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &size, &ids)
-  return ids
+  guard readOK(AudioObjectGetPropertyData(system, &a, 0, nil, &size, &ids), "devices") else { return [] }
+  return Array(ids.prefix(Int(size) / MemoryLayout<AudioDeviceID>.size))
 }
 
 func name(_ id: AudioDeviceID) -> String {
   var a = addr(kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal)
   var cf: CFString = "" as CFString
   var size = UInt32(MemoryLayout<CFString>.size)
-  _ = withUnsafeMutablePointer(to: &cf) { AudioObjectGetPropertyData(id, &a, 0, nil, &size, $0) }
+  let status = withUnsafeMutablePointer(to: &cf) { AudioObjectGetPropertyData(id, &a, 0, nil, &size, $0) }
+  guard readOK(status, "device \(id) name") else { return "" }
   return cf as String
 }
 
@@ -35,7 +43,7 @@ func disableThru() {
       guard AudioObjectHasProperty(d, &a) else { continue }
       var v: UInt32 = 0
       var size = UInt32(4)
-      AudioObjectGetPropertyData(d, &a, 0, nil, &size, &v)
+      guard readOK(AudioObjectGetPropertyData(d, &a, 0, nil, &size, &v), "device \(d) scope \(s) thru") else { continue }
       if v != 0 {
         var off: UInt32 = 0
         let st = AudioObjectSetPropertyData(d, &a, 0, nil, 4, &off)
@@ -45,16 +53,24 @@ func disableThru() {
   }
 }
 
+// The listener and retries run on the main queue. A new reconnect supersedes old retries.
+var generation = 0
 func scheduleFix() {
+  generation += 1
+  let current = generation
   // Re-apply a few times: the device can finish initializing after it appears.
   for delay in [0.5, 2.0, 5.0] {
-    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { disableThru() }
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { if current == generation { disableThru() } }
   }
 }
 
 setvbuf(stdout, nil, _IOLBF, 0)
 var listen = addr(kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal)
-AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &listen, DispatchQueue.main) { _, _ in scheduleFix() }
+let status = AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &listen, DispatchQueue.main) { _, _ in scheduleFix() }
+guard status == noErr else {
+  print("\(Date()) device listener registration failed (status \(status))")
+  exit(1) // launchd KeepAlive retries registration.
+}
 print("\(Date()) bigfoot-thru started")
 disableThru()
 dispatchMain()

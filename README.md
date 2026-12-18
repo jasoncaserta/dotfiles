@@ -142,6 +142,8 @@ The repo can be cloned to any path — `install.sh` resolves its own location an
 
 `./install.sh` installs the **follower** setup by default.
 
+On the leader, applications can write machine-specific paths and trust decisions directly into linked settings such as `codex/config.toml`. Review `git diff`, stage intentional hunks with `git add -p`, and add new files by name. Installation keeps an existing `.bak` and gives subsequent backups a timestamp and process ID. Followers keep local Claude environment values and receive missing defaults.
+
 Use leader mode explicitly:
 
 ```bash

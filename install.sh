@@ -14,8 +14,12 @@ link() {
   local src="$1" dst="$2"
   mkdir -p "$(dirname "$dst")"
   if [[ -e "$dst" && ! -L "$dst" ]]; then
-    yellow "  backing up $dst → $dst.bak"
-    mv "$dst" "$dst.bak"
+    local backup="$dst.bak"
+    if [[ -e "$backup" || -L "$backup" ]]; then
+      backup="$dst.bak.$(date +%Y%m%d-%H%M%S).$$"
+    fi
+    yellow "  backing up $dst → $backup"
+    mv "$dst" "$backup"
   fi
   if [[ -L "$dst" ]]; then
     rm "$dst"
@@ -63,6 +67,8 @@ merge_settings_json() {
   skipped_keys=$(jq -rn --slurpfile d "$dst" --slurpfile s "$src" '
     [($s[0] | keys[]) |
       select(. != "mcpServers" and . != "hooks" and . != "permissions" and . != "dotfiles-tabs") |
+      select(. != "env" or any($s[0].env | keys[]; . as $k |
+        $d[0].env[$k] != null and $d[0].env[$k] != $s[0].env[$k])) |
       select($d[0][.] != null and $d[0][.] != $s[0][.])
     ] | join(", ")
   ')
@@ -82,6 +88,7 @@ merge_settings_json() {
       $dst;
       if ($k == "dotfiles-tabs") then
         .[$k] = ((.[$k] // {}) | merge_agent_hooks("antigravity"; $src[$k]))
+      elif $k == "env" then .env = ($src.env + ($dst.env // {}))
       elif ($k == "mcpServers" or $k == "hooks" or $k == "permissions") then . else
         if .[$k] == null then .[$k] = $src[$k] else . end
       end
@@ -289,7 +296,7 @@ if [[ "$role" == leader ]]; then
   echo
   echo "Workflow:"
   echo "  1. Edit any dotfile normally (e.g. ~/.zshrc, ~/.tmux.conf)"
-  echo "  2. cd $DOTFILES && git add -A && git commit -m '...' && git push"
+  echo "  2. cd $DOTFILES && git add -p && git commit -m '...' && git push"
   echo "  3. On any other machine: git pull  (changes are live immediately)"
   echo
 else

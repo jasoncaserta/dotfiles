@@ -1,2 +1,5 @@
 # Synced Anthropic skills cache (managed by Claude, not source)
 claude/skills/synced/
+
+# Local agent worktrees
+/.claude/worktrees/
