@@ -89,6 +89,26 @@
           }
         ]
       }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.notify.sh\" --agent Claude substart"
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.notify.sh\" --agent Claude substop"
+          }
+        ]
+      }
     ]
   },
   "enabledPlugins": {
