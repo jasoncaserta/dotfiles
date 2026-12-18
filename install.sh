@@ -213,7 +213,9 @@ if [[ "$upgrade" == true ]]; then
   # An unscoped brew upgrade would update every installed package.
   [[ -n "${formulae[0]:-}" && -n "${casks[0]:-}" ]] || exit 1
   brew upgrade --formula "${formulae[@]}"
-  brew upgrade --cask --greedy "${casks[@]}"
+  # No --greedy: Ghostty and Hammerspoon update themselves, and Homebrew,
+  # going by its older install record, would put the cask's version back.
+  brew upgrade --cask "${casks[@]}"
 fi
 
 echo
