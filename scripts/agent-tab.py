@@ -397,6 +397,12 @@ def handle(pane, agent, event, data, probe=None):
     if agent == "Codex" and event == "approval" and not probe:
         # PermissionRequest runs before Codex chooses automatic or human review.
         # Keep watching the pane. Only a visible approval dialog warrants an alert.
+        # The spinner watches only sessions with Ghostty attached; otherwise
+        # a watcher of its own looks for the dialog.
+        session_id = tmux("display-message", "-p", "-t", pane, "#{session_id}")
+        if session_id not in tmux("list-clients", "-F", "#{session_id}", "-f", NOT_CONTROL).split():
+            subprocess.Popen([sys.executable, __file__, "watch", pane], start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if previous in ("running", "approval", "question"):
             return
         state = "running"
@@ -441,10 +447,32 @@ def handle(pane, agent, event, data, probe=None):
                        env=dict(os.environ, AGENT_TAB_ALERT="1"))
 
 
+def watch_approval(pane, wait=1.0, limit=120):
+    # A Codex approval while no Ghostty window is attached: check the screen
+    # each second, through Codex's automatic review, for its decision dialog.
+    # Stop once the turn moves on or a window attaches (the spinner takes over).
+    token = str(time.monotonic_ns())
+    tmux("set", "-pq", "-t", pane, "@approval_watch", token)
+    for _ in range(limit):
+        time.sleep(wait)
+        info = tmux("display-message", "-p", "-t", pane, "#{@approval_watch}|#{@agent_state}|#{session_id}")
+        current, state, session_id = info.split("|")
+        if current != token or state != "running":
+            return  # A newer watcher took over, or the turn moved on.
+        if session_id in tmux("list-clients", "-F", "#{session_id}", "-f", NOT_CONTROL).split():
+            return
+        detected = screen_event(screen_footer(pane), "Codex")
+        if detected:
+            handle(pane, "Codex", detected, {}, probe="running")
+            return
+
+
 if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["spin"]:
             spin()
+        elif sys.argv[1:2] == ["watch"] and len(sys.argv) == 3 and re.fullmatch(r"%\d+", sys.argv[2]):
+            watch_approval(sys.argv[2])
         elif sys.argv[1:2] == ["name"] and len(sys.argv) == 4 and sys.argv[2] in CLI \
                 and SESSION_ID.fullmatch(sys.argv[3]) and re.fullmatch(r"%\d+", os.environ.get("TMUX_PANE", "")):
             # Called by the zsh wrapper when a conversation is resumed by hand.

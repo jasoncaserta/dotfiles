@@ -416,6 +416,28 @@ with tempfile.TemporaryDirectory() as home, patch.dict("os.environ", CODEX_HOME=
     path.write_text(complete + '{"type":"event_msg","payload":{"type":"task_started"}}\n')
     assert poll(footer) == []
 
+# With no Ghostty attached, a watcher finds Codex's approval dialog itself.
+dialog = "1. Yes, proceed\n2. No, and tell Codex what to do\nPress enter to confirm or esc to cancel"
+def watch(screens, clients=""):
+    screens = iter(screens)
+    events = []
+    def tmux(command, *args):
+        if command == "display-message":
+            return "%s|running|$1" % token[0]
+        if command == "set":
+            token[0] = args[-1]
+            return ""
+        return clients if command == "list-clients" else next(screens)
+    def handle(pane, agent, event, data, probe=None):
+        events.append((event, probe))
+    token = [""]
+    with patch.dict(agent_tab["watch_approval"].__globals__, tmux=tmux, handle=handle):
+        agent_tab["watch_approval"]("%1", wait=0, limit=5)
+    return events
+assert watch(["Working (esc to interrupt)", "Working (esc to interrupt)", dialog]) == [("approval", "running")]
+assert watch(["Working (esc to interrupt)"] * 5) == []
+assert watch([dialog], clients="$1") == []  # Attached: the spinner watches instead.
+
 quiet = {}
 def stopped(text):
     return agent_tab["stopped"]("%1", "Claude", quiet, prepare(text))
