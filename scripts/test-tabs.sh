@@ -372,6 +372,88 @@ PY
   check "$agent unread completion shows ✓" '[[ "$(t display -p -t "$pane" "#{E:@agent_mark}")" == *"✓"* ]]'
 done
 
+echo "=== background subagents ==="
+# The tab spins, dimmed, while a subagent works after its turn ended. Every turn
+# still ends in ✓ and an alert. Payloads from Claude 2.1.352, Codex 0.179.0
+# and Antigravity 1.6.0.
+alerts() { grep -c showNotify "$FAKE_OPEN_LOG"; }
+subs() { t display -p -t "$pane" '#{@agent_subs}'; }
+dimmed() { [[ "$(t display -p -t "$pane" "#{E:@agent_mark}")" == *colour244* ]]; }
+running_sub='{"background_tasks": [{"id": "a1", "type": "subagent", "status": "running"}]}'
+
+pane=$claude_pane
+hook Claude running '{}'
+hook Claude substart '{"agent_id": "a1", "agent_type": "general-purpose"}'
+n=$(alerts)
+hook Claude stop "$running_sub"
+wait_for 3 '[[ "$(alerts)" == $((n + 1)) ]]'  # notify.sh alerts in the background.
+check "Claude: the turn that started a subagent still ends in ✓ and alerts" \
+  '[[ "$(t display -p -t "$pane" "#{@agent_state}")" == done && "$(alerts)" == $((n + 1)) && "$(subs)" == a1 ]]'
+t set -wq -t "$pane" @agent_state idle  # The ✓ was seen (tmux-attention.sh).
+check "and once it's seen, the tab spins dimmed" dimmed
+hook Claude running '{}'
+hook Claude stop "$running_sub"
+wait_for 3 '[[ "$(alerts)" == $((n + 2)) ]]'
+check "an answer while it works still alerts" '[[ "$(alerts)" == $((n + 2)) ]]'
+hook Claude approval '{"agent_id": "a1", "tool_name": "Bash"}'
+hook Claude resume '{"agent_id": "a1", "tool_name": "Bash"}'
+t set -wq -t "$pane" @agent_state idle  # The spinner saw Claude idle at its prompt.
+check "a subagent's approval doesn't end the dimmed spinner" dimmed
+hook Claude substop '{"agent_id": "zz", "agent_type": ""}'
+check "Claude's internal helpers don't touch the list" '[[ "$(subs)" == a1 ]]'
+hook Claude substop '{"agent_id": "a1", "agent_type": "general-purpose"}'
+check "Claude's subagent stop clears it" '[[ -z "$(subs)" ]] && ! dimmed'
+hook Claude substart '{"agent_id": "a2"}'
+hook Claude running '{}'
+hook Claude stop '{"background_tasks": [{"id": "b1", "type": "shell", "status": "running"}]}'
+check "Stop drops a subagent Claude no longer lists, and ignores a shell" '[[ -z "$(subs)" ]]'
+hook Claude substart '{"agent_id": "a3"}'
+hook Claude session "{\"session_id\": \"$U4\", \"source\": \"clear\"}"
+check "/clear forgets its subagents" '[[ -z "$(subs)" ]]'
+
+pane=$(t display -p -t "$(window_of "$U3")" '#{pane_id}')
+child="{\"conversationId\": \"$U1\", \"rootConversationId\": \"$U3\""
+hook Antigravity running "{\"conversationId\": \"$U3\"}"
+hook Antigravity running "$child}"
+hook Antigravity stop "{\"conversationId\": \"$U3\", \"fullyIdle\": false}"
+t set -wq -t "$pane" @agent_state idle
+check "Antigravity: a subagent's turn spins the tab dimmed" '[[ "$(subs)" == "$U1" ]] && dimmed'
+hook Antigravity stop "$child, \"fullyIdle\": false}"
+check "a subagent waiting on its own background work still counts" '[[ "$(subs)" == "$U1" ]]'
+hook Antigravity stop "$child, \"fullyIdle\": true}"
+check "its fully idle Stop clears it" '[[ -z "$(subs)" ]]'
+hook Antigravity running "$child}"
+hook Antigravity stop "{\"conversationId\": \"$U3\", \"fullyIdle\": true}"
+check "the main agent's fully idle Stop clears them all" '[[ -z "$(subs)" ]]'
+
+pane=$(t display -p -t "$(window_of "$U2")" '#{pane_id}')
+codex_home=$TMP/codex-home
+mkdir -p "$codex_home/sessions/2026/12/18"
+rollout() { printf '{"type":"event_msg","payload":{"type":"%s"}}\n' "$2" > "$codex_home/sessions/2026/12/18/rollout-x-$1.jsonl"; }
+codex_hook() { CODEX_HOME="$codex_home" DOTFILES_CODEX_PANE="$pane" hook Codex "$@"; }
+rollout c1 task_started
+codex_hook running '{}'
+codex_hook substart '{"agent_id": "c1", "agent_type": "default"}'
+codex_hook stop '{}'
+t set -wq -t "$pane" @agent_state idle
+check "Codex: a running subagent spins the tab dimmed" '[[ "$(subs)" == c1 ]] && dimmed'
+n=$(alerts)
+codex_hook substop '{"agent_id": "c1", "agent_type": "default"}'
+wait_for 3 '[[ "$(alerts)" == $((n + 1)) ]]'
+check "Codex starts no turn after its last subagent, so that alerts" \
+  '[[ "$(t display -p -t "$pane" "#{@agent_state}")" == done && "$(alerts)" == $((n + 1)) && -z "$(subs)" ]]'
+rollout c3 task_started
+codex_hook substart '{"agent_id": "c3"}'
+n=$(alerts)
+codex_hook substop '{"agent_id": "c3"}'
+wait_for 3 '[[ "$(alerts)" == $((n + 1)) ]]'
+check "it alerts even while the last ✓ is unread" '[[ "$(alerts)" == $((n + 1)) ]]'
+rollout c2 task_complete
+codex_hook substart '{"agent_id": "c2"}'
+codex_hook running '{}'
+codex_hook stop '{}'
+check "Stop drops a Codex subagent whose transcript finished" '[[ -z "$(subs)" ]]'
+
 check_footers() {
   python3 -B - "$REPO/scripts/agent-tab.py" <<'PY'
 import runpy, sys
@@ -401,7 +483,7 @@ import tempfile
 from unittest.mock import patch
 session = "00000000-0000-0000-0000-000000000001"
 def poll(footer):
-    rows = iter(["$1 %1 Codex running 0 100", ""])
+    rows = iter(["$1 %1 Codex running 0 100 0", ""])
     def tmux(command, *args):
         if command == "list-windows":
             return next(rows)

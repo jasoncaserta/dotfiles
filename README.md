@@ -35,6 +35,7 @@ Launch `claude`, `codex`, or `agy` in its own tmux tab. On this Mac `gemini` als
 | Tab | Meaning |
 |-----|---------|
 | Rotating blue arc | Working, or a shell command running over a second |
+| Rotating grey arc | A subagent is still working after the turn ended (Claude, Codex and Antigravity) |
 | Amber ? | A question needs an answer, including a queued Codex question |
 | Amber ! | A permission request needs a decision |
 | Green ✓ | Finished and unread, including a shell command over 3 seconds |

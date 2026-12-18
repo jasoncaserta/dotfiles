@@ -15,6 +15,8 @@
 
 ## Agent tabs
 
+- Keep Claude, Codex and Antigravity at parity. A tab feature, alert or fix for one CLI should work the same for the others. When one can't do it, say why in the code or PR, and say what it would take.
+- To see what a CLI's hooks send, log them from a throwaway session in a scratch folder: `claude --setting-sources local --settings <file>`, or a project `.codex/hooks.json` or `.agents/hooks.json` there. Set `DOTFILES_NO_TAB=1` so your real hooks stay out of it. Codex runs hooks from a shared server that keeps the environment of the tab that started it (your real tmux server and pane), so they never see that variable or a test tmux server; they ignore a conversation no real tab has. To test Codex, replay its logged payloads with `TMUX` pointing at the test server and no `TMUX_PANE`.
 - `scripts/agent-tab.py` turns each CLI's hooks into tab state; `scripts/tabs.py` saves and restores tabs by conversation ID.
 - While tabs spin, the spinner keeps a tmux control-mode client attached. Anything that picks a client (focus checks, `list-clients`, Hammerspoon) must skip it with `-f '#{!=:#{client_control_mode},1}'`.
 - Run `bash scripts/test-tabs.sh` after changing save, restore or reopen. It uses fake CLIs on isolated tmux servers, so it costs no usage.

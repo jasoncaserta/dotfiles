@@ -1,4 +1,5 @@
 """Translate agent lifecycle hooks into tmux window state. Never print hook output."""
+import contextlib
 import fcntl
 import itertools
 import json
@@ -25,6 +26,7 @@ FILLER = set("a an the it to in on for of and with my our this that is are can c
 # for a client must skip it: #{client_control_mode} is 1.
 control = None
 NOT_CONTROL = "#{!=:#{client_control_mode},1}"
+SPIN = 'python3 "$DOTFILES_DIR/scripts/agent-tab.py" spin'
 
 
 class Control:
@@ -271,7 +273,7 @@ def spin():
         except BlockingIOError:
             return
         # Connect only when something spins: attaching a client costs a little.
-        if not tmux("list-windows", "-a", "-F", "x", "-f", "#{m/r:^(running|approval|question)$,#{@agent_state}}"):
+        if not tmux("list-windows", "-a", "-F", "x", "-f", "#{||:#{m/r:^(running|approval|question)$,#{@agent_state}},#{@agent_subs}}"):
             return
         control = Control()
         try:
@@ -292,21 +294,23 @@ def spin_tabs():
         # Only sessions you have open: the spinner's own connection doesn't count.
         seen = set(tmux("list-clients", "-F", "#{session_id}", "-f", NOT_CONTROL).split())
         tabs = tmux("list-windows", "-a", "-F",
-                    "#{session_id} #{@agent_pane} #{@agent_name} #{@agent_state} #{?@agent_probe,1,0} #{?@agent_since,#{@agent_since},0}",
-                    "-f", "#{||:#{==:#{@agent_state},running},"
-                          "#{||:#{==:#{@agent_state},approval},#{==:#{@agent_state},question}}}",
+                    "#{session_id} #{@agent_pane} #{@agent_name} #{@agent_state} #{?@agent_probe,1,0} "
+                    "#{?@agent_since,#{@agent_since},0} #{?@agent_subs,1,0}",
+                    "-f", "#{||:#{m/r:^(running|approval|question)$,#{@agent_state}},#{@agent_subs}}",
                     ";", "set", "-gq", "@agent_frame", next(frames))
         tabs = "\n".join(row.split(" ", 1)[1] for row in tabs.splitlines() if row.split(" ", 1)[0] in seen)
         if not tabs:
             return
         if time.monotonic() >= poll:
             for row in tabs.splitlines():
-                if len(row.split()) != 5:
+                if len(row.split()) != 6:
                     continue
-                pane, agent, state, probed, since = row.split()
+                pane, agent, state, probed, since, _ = row.split()
                 try:
-                    if agent == "Shell":
-                        continue  # zsh sets and clears a shell command's state.
+                    if agent == "Shell" or state not in ("running", "approval", "question"):
+                        # zsh sets and clears a shell command's state. A tab
+                        # spinning only for its subagents has no turn to watch.
+                        continue
                     footer = screen_footer(pane)
                     # A new turn starts before its busy hint is drawn, while the
                     # last turn's "Interrupted" notice is still on screen.
@@ -327,7 +331,8 @@ def spin_tabs():
                 except subprocess.CalledProcessError:
                     continue  # Tab closed between list and capture.
             poll = time.monotonic() + 1
-        time.sleep(0.065 if " running" in tabs else 1)
+        busy = any(row.split()[2:3] == ["running"] or row.endswith(" 1") for row in tabs.splitlines())
+        time.sleep(0.065 if busy else 1)
 
 
 def find_pane(agent, data):
@@ -355,13 +360,71 @@ def find_pane(agent, data):
     return ""
 
 
+@contextlib.contextmanager
+def subagents(pane):
+    """The IDs of a tab's running subagents, saved when the block ends.
+    Several subagents' hooks can run at once, so only one may edit it."""
+    socket = tmux("display-message", "-p", "#{socket_path}")
+    with open(socket + ".agent-subs.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        running = set(tmux("display-message", "-p", "-t", pane, "#{@agent_subs}").split())
+        yield running
+        if running:
+            tmux("set", "-wq", "-t", pane, "@agent_subs", " ".join(sorted(running)))
+        else:
+            tmux("set", "-wuq", "-t", pane, "@agent_subs")
+
+
+def codex_subagent_done(agent_id):
+    # A subagent killed without SubagentStop would hold its tab forever. Its
+    # transcript says whether it finished; a missing one can't be running.
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    path = next(home.glob(f"sessions/*/*/*/rollout-*-{agent_id}.jsonl"), None)
+    if not path:
+        return True
+    try:
+        with path.open("rb") as f:
+            last = json.loads(last_line(f))
+    except (OSError, ValueError):
+        return False
+    return last.get("type") == "event_msg" and (last.get("payload") or {}).get("type") == "task_complete"
+
+
+def check_subagents(pane, agent, data):
+    """At the end of a turn, drop subagents the CLI says are no longer running.
+    A subagent killed without its stop hook would otherwise spin forever."""
+    with subagents(pane) as running:
+        if agent == "Claude":
+            # Claude 2.1.352 lists unfinished work in Stop. A background shell
+            # isn't a subagent, and a dev server can run for hours.
+            listed = {task.get("id") for task in data.get("background_tasks") or []
+                      if isinstance(task, dict) and task.get("type") == "subagent"
+                      and task.get("status") == "running" and isinstance(task.get("id"), str)}
+            running.clear()
+            running.update(listed)
+        elif agent == "Antigravity":
+            if data.get("fullyIdle") is True:  # 1.6.0: nothing of its own runs.
+                running.clear()
+        else:
+            running.difference_update([a for a in running if codex_subagent_done(a)])
+    return running
+
+
 def handle(pane, agent, event, data, probe=None):
-    # A subagent's hooks carry the parent's tab. Only its waits matter there:
-    # a blocked subagent blocks the whole turn.
+    # A subagent's hooks carry the parent's tab. Only its waits, starts and
+    # stops matter there: a blocked subagent blocks the whole turn.
     if event == "approval" and data.get("tool_name") == "AskUserQuestion":
         event = "question"  # Claude asks permission to show its own questions.
     sub = data.get("agent_id") or data.get("rootConversationId") not in (None, "", data.get("conversationId"))
-    if sub and event not in ("approval", "question", "resume"):
+    if sub and agent == "Antigravity" and event in ("running", "stop"):
+        # Antigravity 1.6.0 has no subagent hooks; a subagent's own turns stand
+        # in. A Stop that isn't fullyIdle still waits on its background work.
+        if (event == "stop" and data.get("fullyIdle") is False and not data.get("error")
+                and data.get("terminationReason") != "USER_CANCELED"):
+            return
+        event = "substart" if event == "running" else "substop"
+        data = dict(data, agent_id=data.get("conversationId"))
+    if sub and event not in ("approval", "question", "resume", "substart", "substop"):
         return
     session = data.get("session_id") or data.get("conversationId") or ""
     if not isinstance(session, str) or not SESSION_ID.fullmatch(session):
@@ -389,13 +452,15 @@ def handle(pane, agent, event, data, probe=None):
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if event == "session":
         if session and not probe:
+            tmux("set", "-wuq", "-t", pane, "@agent_subs")  # Subagents don't outlive their CLI.
             name_resumed(pane, agent, session, data)
         return
     info = tmux("display-message", "-p", "-t", pane,
-                "#{window_id}|#{@agent_state}|#{@agent_quiet}|#{@agent_probe}|#{window_name}")
+                "#{window_id}|#{@agent_state}|#{@agent_quiet}|#{@agent_probe}|"
+                "#{?@agent_since,#{@agent_since},0}|#{window_name}")
     if not info:
         return
-    win, previous, quiet, probed, name = info.split("|", 4)
+    win, previous, quiet, probed, since, name = info.split("|", 5)
     if probe and previous != probe:
         return
     state = event
@@ -417,7 +482,28 @@ def handle(pane, agent, event, data, probe=None):
         if previous not in ("approval", "question") or probed == "1":
             return
         state = "running"
+    elif event in ("substart", "substop"):
+        # The tab spins, dimmed, while any subagent works, even after the turn
+        # that started it has ended (tmux.conf: @agent_background).
+        agent_id = data.get("agent_id")
+        if not isinstance(agent_id, str) or not agent_id:
+            return
+        with subagents(pane) as running:
+            known = agent_id in running
+            (running.add if event == "substart" else running.discard)(agent_id)
+        if running:
+            tmux("run-shell", "-b", SPIN)
+        # Claude and Antigravity start a turn when a subagent finishes, and its
+        # Stop alerts. Codex 0.179 doesn't, so its last subagent ends the work.
+        if (event == "substart" or not known or running or agent != "Codex"
+                or previous in ("running", "approval", "question")):
+            return
+        state = "done"
+        if previous == "done":
+            previous = "running"  # Still unread: alert again, as a new turn would.
     elif event == "stop":
+        if check_subagents(pane, agent, data):
+            tmux("run-shell", "-b", SPIN)
         reason = data.get("terminationReason") or ""
         if reason == "USER_CANCELED":
             state = "idle"
@@ -444,7 +530,7 @@ def handle(pane, agent, event, data, probe=None):
          "1" if probe and state in ("question", "approval") else "0",
          ";", "set", "-wuq", "-t", win, "@needs_attention")
     if state == "running" and not probe:
-        tmux("run-shell", "-b", 'python3 "$DOTFILES_DIR/scripts/agent-tab.py" spin')
+        tmux("run-shell", "-b", SPIN)
     if previous in ALERTS:
         subprocess.run(["open", "-g", "hammerspoon://dismissNotify?winKey=" + win + "&force=1"])
     if state in ALERTS:

@@ -70,6 +70,26 @@
           }
         ]
       }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.notify.sh\" --agent Codex substart"
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.notify.sh\" --agent Codex substop"
+          }
+        ]
+      }
     ]
   }
 }
