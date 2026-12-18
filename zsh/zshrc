@@ -295,6 +295,7 @@ _tmux_run_agent() {
       tmux set -wuq -t "$win" @dotfiles_restore_keep_name \; \
         set -wuq -t "$win" @agent_state \; set -wuq -t "$win" @agent_name \; \
         set -wuq -t "$win" @agent_pane \; set -wuq -t "$win" @agent_probe \; set -wuq -t "$win" @agent_since \; \
+        set -wuq -t "$win" @agent_subs \; \
         set -puq -t "$TMUX_PANE" @agent_cli \; set -puq -t "$TMUX_PANE" @agent_session \; \
         set -puq -t "$TMUX_PANE" @agent_bin \; set -puq -t "$TMUX_PANE" @agent_extra 2>/dev/null
       if [[ -z "$refreshing" ]]; then
