@@ -186,14 +186,29 @@ end
 
 -- Key watcher: on first keystroke in Ghostty, dismiss any visible pending notification.
 -- These watchers are globals, as muteTap is: Lua collects unreferenced locals and they stop.
-keyTap = hs.eventtap.new({hs.eventtap.event.types.keyDown}, function(_event)
-    if not hasPendingNotifications() then return false end
+-- The checks run tmux on Hammerspoon's main thread, and an alert can stay
+-- pending while you type elsewhere, so check at most once a second: the first
+-- key at once, later ones in a single check when the second is up.
+local keyCheck = { timer = nil, again = false }
+local function checkAfterKey()
+    if keyCheck.timer then keyCheck.again = true return end
     -- Defer so the hs.execute calls in dismissVisiblePending run outside the
     -- synchronous eventtap callback context, where they are reliable.
-    hs.timer.doAfter(0.05, function()
+    keyCheck.timer = hs.timer.doAfter(0.05, function()
         dismissVisiblePending()
         dismissWatched()
+        keyCheck.timer = hs.timer.doAfter(1, function()
+            keyCheck.timer = nil
+            if keyCheck.again then
+                keyCheck.again = false
+                checkAfterKey()
+            end
+        end)
     end)
+end
+keyTap = hs.eventtap.new({hs.eventtap.event.types.keyDown}, function(_event)
+    if not hasPendingNotifications() then return false end
+    checkAfterKey()
     return false
 end)
 
