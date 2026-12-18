@@ -215,7 +215,25 @@ _tabs_save_prompt() {
 }
 add-zsh-hook precmd _tabs_save_prompt
 
+# A requested refresh stays in this wrapper. Never type a command into a
+# prompt that might have changed hands while the old agent was exiting.
 _tmux_run_agent() {
+  local refresh_session refresh_state result
+  while true; do
+    refresh_session=''
+    _tmux_agent_once "$@"
+    result=$?
+    [[ -n "$refresh_session" ]] || return "$result"
+    local DOTFILES_RESTORE=refresh DOTFILES_AGENT_STATE="$refresh_state"
+    case "$1" in
+      claude) set -- claude --resume "$refresh_session" ;;
+      codex)  set -- codex -c features.hooks=true --no-daemon resume "$refresh_session" ;;
+      *)      set -- agy --conversation "$refresh_session" ;;
+    esac
+  done
+}
+
+_tmux_agent_once() {
   local agent="$1" win
   shift
   # A CLI this one starts (its tools, its shell commands) must not report
@@ -227,7 +245,7 @@ _tmux_run_agent() {
   # scrollback so the tab opens straight into the conversation. A refresh
   # (tabs.py refresh, after an upgrade) keeps the tab's history.
   if [[ "${DOTFILES_RESTORE:-}" == refresh ]]; then
-    print -P '%F{8}Restarted on the new version.%f'
+    print -P '%F{8}Resuming after update.%f'
   elif [[ -n "${DOTFILES_RESTORE:-}" ]]; then
     printf '\e[H\e[2J\e[3J'
     [[ "$DOTFILES_RESTORE" == 1 ]] && \
@@ -277,7 +295,8 @@ _tmux_run_agent() {
       [[ "${DOTFILES_AGENT_STATE:-}" == (done|error) ]] && state=$DOTFILES_AGENT_STATE
       tmux set -wq -t "$win" @agent_state "$state" \; set -pq -t "$TMUX_PANE" @agent_cli "$provider" \; \
         set -pq -t "$TMUX_PANE" @agent_session "$session" \; set -pq -t "$TMUX_PANE" @agent_bin "$bin" \; \
-        set -pq -t "$TMUX_PANE" @agent_extra "$extra" \; set -puq -t "$TMUX_PANE" @agent_refresh_note
+        set -pq -t "$TMUX_PANE" @agent_extra "$extra" \; set -puq -t "$TMUX_PANE" @agent_refresh_note \
+        \; set -pq -t "$TMUX_PANE" @agent_refresh_ready 1
       _tabs_save
       if [[ -n "$session" && -z "${DOTFILES_RESTORE:-}" ]]; then
         local label=${${${provider/claude/Claude}/codex/Codex}/agy/Antigravity}
@@ -291,16 +310,28 @@ _tmux_run_agent() {
   } always {
     if [[ -n "$win" ]]; then
       # tabs.py refresh restarts the CLI: it's no close to record or notify.
-      local refreshing=$(tmux show -wqv -t "$win" @agent_refreshing 2>/dev/null)
+      local refreshing=$(tmux display -p -t "$TMUX_PANE" '#{@agent_refreshing}|#{@agent_session}|#{@agent_state}' \
+        \; set -puq -t "$TMUX_PANE" @agent_refreshing \; set -puq -t "$TMUX_PANE" @agent_refresh_ready 2>/dev/null)
+      local request=${refreshing%%|*}
+      if [[ "$request" =~ '^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$' && \
+            "$refreshing" == "$request|$request|"* ]]; then
+        refresh_session="$request"
+        refresh_state=${refreshing##*|}
+      fi
       tmux set -wuq -t "$win" @dotfiles_restore_keep_name \; \
         set -wuq -t "$win" @agent_state \; set -wuq -t "$win" @agent_name \; \
         set -wuq -t "$win" @agent_pane \; set -wuq -t "$win" @agent_probe \; set -wuq -t "$win" @agent_since \; \
         set -puq -t "$TMUX_PANE" @agent_cli \; set -puq -t "$TMUX_PANE" @agent_session \; \
         set -puq -t "$TMUX_PANE" @agent_bin \; set -puq -t "$TMUX_PANE" @agent_extra 2>/dev/null
-      if [[ -z "$refreshing" ]]; then
+      if [[ -z "$refresh_session" ]]; then
         # Record the exit now, so Cmd+Shift+T keeps the order of quick closes.
         python3 "$(cat "$HOME/.config/dotfiles/path" 2>/dev/null)/scripts/tabs.py" closed >/dev/null 2>&1 &!
         open -g "hammerspoon://dismissNotify?winKey=${win}&force=1" >/dev/null 2>&1 &!
+      else
+        # Only a requested Ctrl+C should end just this iteration.
+        TRY_BLOCK_ERROR=0
+        TRY_BLOCK_INTERRUPT=0
+        return 0
       fi
     fi
   }

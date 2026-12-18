@@ -22,7 +22,6 @@ import fcntl
 import json
 import os
 import re
-import signal
 import subprocess
 import sys
 import tempfile
@@ -467,23 +466,6 @@ def alive(pid):
     return True
 
 
-def stale(cli, recorded, cli_pid):
-    # recorded is "COMMAND PATH:INODE:SIZE:MTIME": the command as found on PATH
-    # when the CLI started, and the file it pointed to.
-    command, _, started = recorded.partition(" ")
-    if started:
-        now = installed(command)
-        return bool(now and started != now)
-    # Started before the shell recorded it: ask lsof what the CLI runs, and
-    # whether that file is still there unchanged (path and inode). Not what PATH
-    # finds now: the tab's shell may have an older PATH.
-    out = subprocess.run(["lsof", "-a", "-p", str(cli_pid), "-d", "txt", "-Fin"],
-                         capture_output=True, text=True).stdout.splitlines()
-    inode = next((l[1:] for l in out if l.startswith("i")), None)
-    path = next((l[1:] for l in out if l.startswith("n")), None)
-    return bool(inode and path and installed(path).rsplit(":", 2)[0] != f"{path}:{inode}")
-
-
 ANSI = re.compile(r"\x1b\[([\d;:]*)m|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[\d;?]*[A-Za-z]")
 PROMPT = re.compile(r"\s*[❯›>](?:[\s\xa0]|$)")
 
@@ -495,7 +477,15 @@ def visible(line):
         if not dim:
             text.append(line[pos:m.start()])
         if m.group(1) is not None:
-            for code in (m.group(1) or "0").split(";"):
+            codes = iter((m.group(1) or "0").split(";"))
+            for code in codes:
+                # 38;2;r;g;b and 38;5;n (also background and underline colors)
+                # hold parameters, not independent dim/reset attributes.
+                if code in ("38", "48", "58"):
+                    mode = next(codes, "")
+                    for _ in range({"2": 3, "5": 1}.get(mode, 0)):
+                        next(codes, None)
+                    continue
                 if code in ("", "0", "22"):
                     dim = False
                 elif code == "2":
@@ -506,13 +496,33 @@ def visible(line):
     return "".join(text)
 
 
-def screen(pane):
+def screen(pane, cli):
     # (text in the input box, footer below it), or None without an input box.
     lines = [visible(l) for l in tmux("capture-pane", "-p", "-e", "-t", pane).splitlines()]
     for i in range(len(lines) - 1, -1, -1):
         m = PROMPT.match(lines[i])
-        if m:
-            return lines[i][m.end():].replace("\xa0", " ").strip(), "\n".join(lines[i + 1:])
+        if not m:
+            continue
+        # Claude and agy bracket input with rules. Codex draws a status
+        # line below the composer. Ambiguous continuation lines are drafts.
+        if lines[i].lstrip()[0] != {"claude": "❯", "codex": "›", "agy": ">"}[cli]:
+            return None
+        if cli != "codex" and (not i or not re.fullmatch(r"\s*─{3,}\s*", lines[i - 1])):
+            return None
+        after = lines[i + 1:]
+        draft = lines[i][m.end():].strip()
+        if cli != "codex":
+            if not after or not re.fullmatch(r"\s*─{3,}\s*", after[0]):
+                return None
+        else:
+            # Reject a prompt-looking line embedded in a multiline draft.
+            if i and lines[i - 1].strip():
+                return None
+            status = [line.strip() for line in after if line.strip()]
+            if status and (after[0].strip() or len(status) != 1 or not re.match(
+                    r"(?i)(?:\? for shortcuts|gpt-[0-9]|\d+% context left|press ctrl\+c again)", status[0])):
+                return None
+        return draft, "\n".join(after)
     return None
 
 
@@ -548,19 +558,22 @@ def on_screen(wid):
     return False
 
 
-def why_not(pane, wid, cli_pid):
+def why_not(pane, wid, cli_pid, cli, exiting=False):
     # Why refresh must leave this tab alone right now, or "" if it may restart it.
-    if busy(pane, wid):
+    # Ctrl+C itself produces output. Recheck state but ignore that redraw.
+    if option(wid, "@agent_state") not in ("idle", "done", "error") or (not exiting and busy(pane, wid)):
         return "busy"
+    if option(pane, "pane_in_mode") == "1":
+        return "pane in copy mode"
     if on_screen(wid):
         return "on screen"
-    if option(pane, "@agent_extra") == "1":
+    if option(pane, "@agent_extra") != "0":
         return "started with arguments a resume would drop; restart it yourself"
     if background(cli_pid):
         return "running background commands"
     if option(wid, "@agent_subs"):  # Subagent IDs, set from SubagentStart/Stop hooks.
         return "running subagents"
-    shown = screen(pane)
+    shown = screen(pane, cli)
     if shown is None:
         return "no input box on screen"
     draft, footer = shown
@@ -578,10 +591,6 @@ def note(pane, reason):
         print(f"{pane}: on an old version, left alone: {reason}", flush=True)
 
 
-def at_shell(pane):
-    return option(pane, "pane_current_command") in SHELLS
-
-
 def wait(condition, seconds):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
@@ -591,41 +600,47 @@ def wait(condition, seconds):
     return condition()
 
 
-def restart(pane, wid, cli_pid, tab):
-    name = option(wid, "window_name")
-    state = option(wid, "@agent_state")
-    # Tells the shell's exit cleanup this isn't a close: keep notifications and
-    # leave it off the closed list.
-    tmux("set", "-wq", "-t", wid, "@agent_refreshing", "1")
+def same_job(pane, wid, pane_pid, cli, session, recorded, cli_pid):
+    # A pane can be reused or switch conversations during the previous tab's
+    # restart. A split also shares window state with its neighbour.
+    fields = ("#{window_id} #{window_panes} #{pane_pid} #{pane_current_command} "
+              "#{@agent_cli} #{@agent_session} #{@agent_refresh_ready} #{@agent_bin}")
+    actual = tmux("display-message", "-p", "-t", pane, fields)
+    return (actual == f"{wid} 1 {pane_pid} {cli} {cli} {session} 1 {recorded}"
+            and foreground(pane_pid) == cli_pid)
+
+
+def restart(pane, wid, pane_pid, cli, session, recorded, cli_pid, expected):
+    def unchanged():
+        command, _, binary = expected.partition(" ")
+        return (installed(command) == binary and os.access(command, os.X_OK)
+                and same_job(pane, wid, pane_pid, cli, session, recorded, cli_pid))
+
+    if not unchanged():
+        note(pane, "cannot confirm the original agent and its updated binary")
+        return
+    # Only the owning wrapper can resume this exact session. A CLI that
+    # ignores its normal exit keys stays running.
+    tmux("set", "-pq", "-t", pane, "@agent_refreshing", session)
     try:
-        # Each CLI quits on a second Ctrl+C. The input box is empty, so the
-        # first only arms it. No more once it starts exiting.
         tmux("send-keys", "-t", pane, "C-c")
-        if not wait(lambda: not alive(cli_pid), 0.6):
+        if (not wait(lambda: not alive(cli_pid), 0.6)
+                and not why_not(pane, wid, cli_pid, cli, exiting=True) and unchanged()):
             tmux("send-keys", "-t", pane, "C-c")
         if not wait(lambda: not alive(cli_pid), 5):
-            try:
-                os.killpg(cli_pid, signal.SIGTERM)  # The CLI's own job only.
-            except OSError:
-                pass
-        # The shell's exit cleanup clears the tab's agent marks; resume after it.
-        if not wait(lambda: not alive(cli_pid) and at_shell(pane) and not option(pane, "@agent_cli"), 10):
-            print(f"{pane}: {tab['cli']} didn't exit; left it", flush=True)
+            print(f"{pane}: {cli} didn't exit; left it", flush=True)
             return
+
+        def launched():
+            pid = foreground(pane_pid)
+            return pid and pid != cli_pid and same_job(pane, wid, pane_pid, cli, session, expected, pid)
+
+        if wait(launched, 5):
+            print(f"{pane}: launched updated {cli} with resume ID {session}", flush=True)
+        else:
+            print(f"{pane}: couldn't verify {cli} launch; check {cli} {RESUME[cli]} {session}", flush=True)
     finally:
-        tmux("set", "-wuq", "-t", wid, "@agent_refreshing")
-    tmux("set", "-wq", "-t", wid, "@dotfiles_restore_keep_name", "1",
-         ";", "set", "-pq", "-t", pane, "@agent_cli", tab["cli"],
-         ";", "set", "-pq", "-t", pane, "@agent_session", tab["session"],
-         ";", "rename-window", "-t", wid, "--", name)
-    # Keep a ✓ or × you haven't acted on. The leading space keeps it out of history.
-    keep = f"DOTFILES_AGENT_STATE={state} " if state in ("done", "error") else ""
-    command = f" DOTFILES_RESTORE=refresh {keep}{tab['cli']} {RESUME[tab['cli']]} {tab['session']}"
-    # Clear the line first: keys typed while the CLI exited must not join the command.
-    tmux("send-keys", "-t", pane, "C-u")
-    tmux("send-keys", "-t", pane, "-l", command)
-    tmux("send-keys", "-t", pane, "Enter")
-    print(f"{pane}: resumed {tab['cli']} {tab['session']} on the new version", flush=True)
+        tmux("set", "-puq", "-t", pane, "@agent_refreshing")
 
 
 def agent_panes(cli=None):
@@ -641,14 +656,16 @@ def refresh():
         if not SESSION_ID.fullmatch(session):
             continue
         cli_pid = foreground(pane_pid)
-        if cli_pid is None or not stale(cli, recorded, cli_pid):
+        command, _, old = recorded.partition(" ")
+        current = installed(command) if old else ""
+        if not cli_pid or not current or current == old:
             continue
         # Read again for each tab: restarting the ones before it takes time.
-        reason = why_not(pane, wid, cli_pid)
+        reason = why_not(pane, wid, cli_pid, cli)
         if reason:
             note(pane, reason)
             continue
-        restart(pane, wid, cli_pid, {"cli": cli, "session": session})
+        restart(pane, wid, pane_pid, cli, session, recorded, cli_pid, f"{command} {current}")
 
 
 def any_busy(cli):

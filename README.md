@@ -269,6 +269,8 @@ tail -f ~/Library/Logs/agent-update.log
 launchctl bootout gui/$(id -u)/com.local.agent-update && rm -r ~/Library/LaunchAgents/com.local.agent-update.plist ~/.local/share/dotfiles/bin   # uninstall
 ```
 
+Only tabs started from a shell with the new refresh wrapper are eligible. The wrapper resumes the same conversation itself after a graceful exit. Refresh skips splits and unrecognized input layouts, never force-quits a CLI, and checks the foreground program, conversation ID and updated binary before logging a launch. The CLI can still reject a resume ID after launching.
+
 ### bigfoot-thru
 
 The Behringer BIGFOOT mic is shared with a PC through a USB KVM. Each time it reconnects to the Mac, macOS turns its play-through ("Thru" in Audio MIDI Setup) back on, so you hear yourself in the headphones. `macos/bigfoot-thru/bigfoot-thru.swift` is a small LaunchAgent that watches for audio device changes and sets `kAudioDevicePropertyPlayThru` back to 0 on any device named "BIGFOOT".
