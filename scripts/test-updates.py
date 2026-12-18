@@ -23,7 +23,11 @@ case $1 in
   list) printf 'claude-code@latest\\ncodex\\n' ;;
   --prefix) echo "$HOME" ;;
   update) [[ $FAIL != update ]] ;;
-  outdated) [[ $FAIL != outdated ]] || exit 1; echo "$4" ;;
+  outdated)
+    [[ $FAIL != outdated ]] || exit 1
+    [[ $FAIL != other ]] || echo unrelated
+    [[ $FAIL != error ]] || echo "failed" >&2
+    echo "$4"; exit 1 ;;
   upgrade) [[ $FAIL != "$3" ]] ;;
 esac
 """)
@@ -38,7 +42,7 @@ case $1 in
     printf '%%1\037@1\03711\037codex\037\037\n' ;;
   display-message)
     case $* in
-      *window_activity*) echo 1 ;;
+      *window_activity*) [[ $FAIL == activity ]] || echo 1 ;;
       *agent_state*) echo done ;;
       *agent_subs*) echo "$SUBS" ;;
     esac ;;
@@ -65,7 +69,7 @@ esac
     assert "upgrade --cask codex" not in first and not (state / "tabs").exists()
     second = run(CHILD="/bin/zsh")
     assert "upgrade" not in second and "claude-code@latest" not in second and "agy update" not in second
-    for failure in ["update", "outdated", "inspect", "ps"]:
+    for failure in ["update", "outdated", "other", "error", "activity", "inspect", "ps"]:
         assert "upgrade" not in run(FAIL=failure, status=1)
     assert "upgrade --cask codex" in run(FAIL="codex", status=1)
     assert "upgrade --cask codex" in run(ABSENT="1")

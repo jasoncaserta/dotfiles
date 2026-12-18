@@ -535,7 +535,9 @@ def busy(pane, wid):
     # Working or waiting on you, or printed in the last QUIET seconds: working
     # CLIs redraw their timer every second, even when the state says idle.
     activity = option(wid, "window_activity")
-    return option(wid, "@agent_state") in BUSY or time.time() - int(activity or 0) < QUIET
+    if not activity.isdigit() or int(activity) <= 0:
+        raise ValueError(f"cannot determine activity for {wid}")
+    return option(wid, "@agent_state") in BUSY or time.time() - int(activity) < QUIET
 
 
 def on_screen(wid):

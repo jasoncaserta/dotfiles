@@ -42,7 +42,15 @@ def update(cli, installed):
         casks = [c for c in CASKS[cli] if c in installed]
         if not casks:
             return True
-        outdated = run("brew", "outdated", "--cask", "--quiet", *casks).split()
+        # With named casks Homebrew exits 1 when updates exist. Accept
+        # that only with a clean list of names from this exact query.
+        result = subprocess.run(["brew", "outdated", "--cask", "--quiet", *casks],
+                                text=True, capture_output=True)
+        outdated = result.stdout.splitlines()
+        if not set(outdated).issubset(casks):
+            raise ValueError(f"unexpected brew outdated output: {result.stdout!r}")
+        if not (result.returncode == 1 and outdated and not result.stderr.strip()):
+            result.check_returncode()
         if not outdated:
             return True
 
