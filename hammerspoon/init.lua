@@ -165,13 +165,34 @@ function dismissAllNotify()
     end
 end
 
+-- A key or click in Ghostty means you've seen the tab you're on. Clear its
+-- alert, even an agent's, and its finished or failed mark the way switching
+-- to it does (tmux-attention.sh focus). An agent that finishes while the
+-- drawer sits open on its tab alerts, since an open drawer isn't watching.
+local attentionScript = (hs.execute("cat ~/.config/dotfiles/path 2>/dev/null"):gsub("%s+$", "")) .. "/scripts/tmux-attention.sh"
+local function dismissWatched()
+    if not hasPendingNotifications() then return end
+    -- Ask tmux, not macOS, whether Ghostty has the keyboard: the quick terminal
+    -- takes keys without becoming the frontmost app. A tmux client is focused
+    -- only while its Ghostty window has the keyboard.
+    local out, _ = hs.execute(tmuxBin .. " list-clients -f '#{&&:#{!=:#{client_control_mode},1},#{m:*focused*,#{client_flags}}}' -F '#{window_id}' 2>/dev/null")
+    for wk in (out or ""):gmatch("@%d+") do
+        if pendingNotifications[wk] then
+            hs.execute("PATH=" .. tmuxBin:match("(.*)/") .. ":$PATH '" .. attentionScript .. "' focus '" .. wk .. "'")
+            dismissNotify(wk, true)
+        end
+    end
+end
+
 -- Key watcher: on first keystroke in Ghostty, dismiss any visible pending notification.
--- Only active while Ghostty is the frontmost app (started/stopped by ghosttyWatcher).
 local keyTap = hs.eventtap.new({hs.eventtap.event.types.keyDown}, function(_event)
     if not hasPendingNotifications() then return false end
     -- Defer so the hs.execute calls in dismissVisiblePending run outside the
     -- synchronous eventtap callback context, where they are reliable.
-    hs.timer.doAfter(0.05, dismissVisiblePending)
+    hs.timer.doAfter(0.05, function()
+        dismissVisiblePending()
+        dismissWatched()
+    end)
     return false
 end)
 
@@ -181,6 +202,7 @@ local clickTap = hs.eventtap.new({hs.eventtap.event.types.leftMouseUp}, function
     if not hasPendingNotifications() then return false end
     updateActiveWinKey()
     dismissActiveIfPending()
+    hs.timer.doAfter(0.05, dismissWatched)
     return false
 end)
 

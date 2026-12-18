@@ -380,10 +380,8 @@ def handle(pane, agent, event, data, probe=None):
             tmux("rename-window", "-t", win, label)
     if state == previous:
         return
-    visible = any(row.startswith(pane + " ") and "focused" in row.split(" ", 1)[1].split(",")
-                  for row in tmux("list-clients", "-F", "#{pane_id} #{client_flags}", "-f", NOT_CONTROL).splitlines())
-    if state == "done" and visible:
-        state = "idle"
+    # Alert even on the tab you're viewing: a drawer left open isn't watching.
+    # The mark and alert clear at your next key or click there (hammerspoon/init.lua).
     tmux("set", "-wq", "-t", win, "@agent_state", state,
          ";", "set", "-wq", "-t", win, "@agent_pane", pane,
          ";", "set", "-wq", "-t", win, "@agent_name", agent,
@@ -395,7 +393,7 @@ def handle(pane, agent, event, data, probe=None):
         tmux("run-shell", "-b", 'python3 "$DOTFILES_DIR/scripts/agent-tab.py" spin')
     if previous in ALERTS:
         subprocess.run(["open", "-g", "hammerspoon://dismissNotify?winKey=" + win + "&force=1"])
-    if state in ALERTS and not visible and quiet != "1":
+    if state in ALERTS and quiet != "1":
         subprocess.run([str(HERE / "notify.sh"), agent, agent + " " + ALERTS[state], pane],
                        env=dict(os.environ, AGENT_TAB_ALERT="1"))
 
