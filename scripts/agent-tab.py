@@ -205,6 +205,29 @@ def screen_event(footer, agent):
     return ""
 
 
+def codex_finished(pane, since, paths):
+    # /review can skip Stop. A background terminal can also replace the
+    # "Worked for" line, so check the current conversation's last event.
+    session = tmux("display-message", "-p", "-t", pane, "#{@agent_session}")
+    if not SESSION_ID.fullmatch(session):
+        return False
+    if session not in paths:
+        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        path = next(home.glob(f"sessions/*/*/*/rollout-*-{session}.jsonl"), None)
+        if not path:
+            return False
+        paths[session] = path
+    try:
+        with paths[session].open("rb") as f:
+            f.seek(max(0, f.seek(0, 2) - 8192))
+            last = json.loads(f.read().rstrip().rsplit(b"\n", 1)[-1])
+        event = last.get("payload") or {}
+        return (last.get("type") == "event_msg" and event.get("type") == "task_complete"
+                and event.get("completed_at", 0) >= float(since))
+    except (OSError, ValueError):
+        return False  # Missing, partial or oversized final record.
+
+
 def stopped(pane, agent, quiet, footer):
     # Claude shows "esc to interrupt" while it works and "esc to cancel" on its
     # prompts. Neither, twice in a row, means it stopped without a hook:
@@ -242,6 +265,7 @@ def spin_tabs():
     # Dotfiles Agent Tabs, 16 rotations of the same round-ended arc.
     frames = itertools.cycle(map(chr, range(0xF5001, 0xF5011)))
     poll = 0
+    codex_paths = {}
     quiet = {}  # Claude panes seen without a busy or prompt hint, by poll count.
     while True:
         # Waiting tabs are watched too: a denied prompt fires no hook.
@@ -274,6 +298,10 @@ def spin_tabs():
                     if agent == "Claude" or (state != "running" and probed != "1"):
                         continue
                     detected = screen_event(footer, agent)
+                    if (agent == "Codex" and state == "running" and not detected
+                            and not re.search(r"esc to (?:interrupt|cancel)", footer)
+                            and codex_finished(pane, since, codex_paths)):
+                        detected = "done"
                     if detected != state and (detected or state != "running"):
                         handle(pane, agent, detected or "running", {}, probe=state)
                 except subprocess.CalledProcessError:

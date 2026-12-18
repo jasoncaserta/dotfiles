@@ -346,6 +346,38 @@ assert detect("allow for this task", "Antigravity") == "approval"
 assert detect("You've hit your usage limit\n─────\n>", "Codex") == "error"
 assert detect("You've hit your usage limit\nWorking (Esc to interrupt)", "Codex") == ""
 
+# Replay one spinner poll with a throwaway Codex transcript.
+import tempfile
+from unittest.mock import patch
+session = "00000000-0000-0000-0000-000000000001"
+def poll(footer):
+    rows = iter(["$1 %1 Codex running 0 100", ""])
+    def tmux(command, *args):
+        if command == "list-windows":
+            return next(rows)
+        return {"list-clients": "$1", "display-message": session, "capture-pane": footer}[command]
+    events = []
+    def handle(pane, agent, event, data, probe):
+        events.append(event)
+    spin = agent_tab["spin_tabs"]
+    with patch.dict(spin.__globals__, tmux=tmux, handle=handle):
+        spin()
+    return events
+
+with tempfile.TemporaryDirectory() as home, patch.dict("os.environ", CODEX_HOME=home):
+    path = Path(home) / "sessions/2026/12/17" / f"rollout-test-{session}.jsonl"
+    path.parent.mkdir(parents=True)
+    footer = "1 background terminal running · /ps to view · /stop to close\n› Ask Codex to do anything"
+    complete = '{"type":"event_msg","payload":{"type":"task_complete","completed_at":155}}\n'
+    path.write_text(complete.replace("155", "99"))
+    assert poll(footer) == []
+    path.write_text("x" * 9000 + "\n" + complete)
+    assert poll(footer) == ["done"]
+    assert poll("Worked for 55s • 8:03 PM\n› Ask Codex to do anything") == ["done"]
+    assert poll("Working (esc to interrupt)\n" + footer) == []
+    path.write_text(complete + '{"type":"event_msg","payload":{"type":"task_started"}}\n')
+    assert poll(footer) == []
+
 quiet = {}
 def stopped(text):
     return agent_tab["stopped"]("%1", "Claude", quiet, prepare(text))
