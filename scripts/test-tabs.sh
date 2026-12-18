@@ -46,7 +46,7 @@ C
 for cli in claude codex agy; do
   cp "$FAKE_BIN/jobs/sleep" "$FAKE_BIN/jobs/$cli"
   # FAKE_PROMPT, if set, is drawn as the CLI's input box.
-  printf '#!/bin/bash\nprintf "%%s %%s\\n" "$(basename "$0")" "$*" >> "$FAKE_AGENT_LOG"\n[[ -n "${FAKE_PROMPT:-}" ]] && printf "─────────\\n%%s\\n─────────\\n" "$FAKE_PROMPT"\nexec "$FAKE_BIN/jobs/$(basename "$0")" 600\n' \
+  printf '#!/bin/bash\nprintf "%%s %%s\\n" "$(basename "$0")" "$*" >> "$FAKE_AGENT_LOG"\nprintf "%%s restore=%%s\\n" "$*" "${DOTFILES_RESTORE:-}" >> "$FAKE_AGENT_LOG.env"\n[[ -n "${FAKE_PROMPT:-}" ]] && printf "─────────\\n%%s\\n─────────\\n" "$FAKE_PROMPT"\nexec "$FAKE_BIN/jobs/$(basename "$0")" 600\n' \
     > "$FAKE_BIN/$cli"
   chmod +x "$FAKE_BIN/$cli"
 done
@@ -59,7 +59,8 @@ export PATH="$FAKE_BIN:$PATH"
 for f in .zshenv .zprofile; do
   printf '[[ -f "$HOME/%s" ]] && source "$HOME/%s"\n' "$f" "$f" > "$ZDOTDIR/$f"
 done
-printf 'source "$HOME/.zshrc"\npath=("$FAKE_BIN" $path)\n' > "$ZDOTDIR/.zshrc"
+# This checkout's zshrc, not the installed one: test the code under review.
+printf 'source "%s/zsh/zshrc"\npath=("$FAKE_BIN" $path)\n' "$REPO" > "$ZDOTDIR/.zshrc"
 
 t() { tmux -L "$SOCK" "$@"; }
 tabs() { TMUX="$(t display -p '#{socket_path}'),0,0" python3 "$REPO/scripts/tabs.py" "$@"; }
@@ -780,6 +781,8 @@ DOTFILES_REFRESH_QUIET=0 DOTFILES_REFRESH_SEEN=0 tabs refresh > "$TMP/refresh.lo
 wait_for 10 '[[ "$(grep -c -- "--resume $U1" "$FAKE_AGENT_LOG")" == 2 ]]'
 check "an idle tab on the old CLI resumes its conversation" '[[ "$(grep -c -- "--resume $U1" "$FAKE_AGENT_LOG")" == 2 ]]'
 check "refresh confirms the replacement CLI started" 'grep -q "launched updated claude" "$TMP/refresh.log"'
+# Its hooks read DOTFILES_RESTORE to keep the tab's name, so the CLI must see it.
+check "the resumed CLI sees DOTFILES_RESTORE=refresh" 'grep -q -- "--resume $U1 restore=refresh" "$FAKE_AGENT_LOG.env"'
 wait_for 5 '[[ "$(t display -p -t "$idle_win" "#{@agent_bin}")" != "$old_bin" && -n "$(t display -p -t "$idle_win" "#{@agent_bin}")" ]]'
 check "it stays in its tab, with its name, on the new binary" \
   '[[ "$(window_of "$U1")" == "$idle_win" && "$(t display -p -t "$idle_win" "#{window_name}")" == -my-task && "$(t display -p -t "$idle_win" "#{@agent_bin}")" != "$old_bin" ]]'
