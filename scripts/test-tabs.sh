@@ -807,6 +807,37 @@ sleep 1
 check "a tab that printed recently is left alone" '[[ ! -s "$FAKE_AGENT_LOG" ]]'
 t set-environment -gu FAKE_PROMPT
 
+echo "=== reload-shells restarts only idle shells ==="
+reload_shells() { TMUX="$(t display -p '#{socket_path}'),0,0" python3 "$REPO/scripts/reload-shells.py" --quiet 0; }
+marked_tab() {  # marked_tab: a shell tab with an alias only this shell process has
+  local w
+  w=$(shell_tab)
+  t send-keys -t "$w" 'alias zzold=true; clear' Enter
+  wait_for 5 "[[ \"\$(t capture-pane -p -t $w | grep -c .)\" == 1 ]]"
+  echo "$w"
+}
+has_alias() {  # has_alias WINDOW: exit 0 if the shell still has the alias
+  rm -f "$TMP/alias.out"
+  t send-keys -t "$1" "alias zzold > $TMP/alias.out; echo \$? >> $TMP/alias.out" Enter
+  wait_for 5 "[[ -s $TMP/alias.out ]] && grep -q '^[01]\$' $TMP/alias.out"
+  ! grep -q '^1$' "$TMP/alias.out"
+}
+idle_shell=$(marked_tab)
+draft_shell=$(marked_tab)
+t send-keys -t "$draft_shell" -l 'echo half-typed'
+busy_shell=$(marked_tab)
+t send-keys -t "$busy_shell" 'sleep 600' Enter
+job_shell=$(marked_tab)
+t send-keys -t "$job_shell" 'sleep 600 &; clear' Enter
+sleep 1
+reload_shells > "$TMP/reload.log"
+sleep 2
+check "an idle shell is restarted" '! has_alias "$idle_shell"'
+check "a shell with a typed command keeps it" \
+  't capture-pane -p -t "$draft_shell" | grep -q half-typed && grep -q "typed text" "$TMP/reload.log"'
+check "a shell running a command is left alone" 'grep -q "running sleep" "$TMP/reload.log"'
+check "a shell with a background job is left alone" 'grep -q "background or suspended" "$TMP/reload.log" && has_alias "$job_shell"'
+
 echo
 if (( FAILED )); then echo "FAILED"; exit 1; fi
 echo "All tab tests passed."

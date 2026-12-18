@@ -177,6 +177,8 @@ The suite checks dependencies, config syntax, installed links and hooks, all 20 
 
 Each group reports a result. A failed run exits nonzero and keeps the previous passing version list in `${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/test-versions.txt`. The next run shows what changed.
 
+Open shells keep the zshrc they started with. To move idle ones onto the current zshrc, run `python3 scripts/reload-shells.py` (`--dry-run` to preview). It restarts a tmux shell with `exec -l zsh` only when zsh is in front with no jobs, its prompt is empty, it isn't in copy mode and it printed nothing in the last 10 seconds. It lists every other pane with the reason it was left alone. Variables, functions and aliases set by hand in a reloaded shell are lost; exported variables and the folder stay.
+
 After relevant updates, spot-check live CLI prompts in throwaway conversations, clicking a macOS notification, glyph rendering in Ghostty and the mic after a KVM reconnect. The automated tests can't verify those interactions.
 
 ## Post-install
