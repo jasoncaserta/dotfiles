@@ -428,11 +428,14 @@ hook Claude stop '{"background_tasks": [{"id": "b1", "type": "shell", "status": 
 check "Stop drops a subagent Claude no longer lists, and ignores a shell" '[[ -z "$(subs)" ]]'
 hook Claude substart '{"agent_id": "a3"}'
 hook Claude session "{\"session_id\": \"$U4\", \"source\": \"clear\"}"
-check "/clear forgets its subagents" '[[ -z "$(subs)" ]]'
+hook Claude substart "{\"session_id\": \"$U1\", \"agent_id\": \"old\"}"
+check "/clear forgets its subagents and ignores late starts from the previous session" '[[ -z "$(subs)" ]]'
 
 pane=$(t display -p -t "$(window_of "$U3")" '#{pane_id}')
 child="{\"conversationId\": \"$U1\", \"rootConversationId\": \"$U3\""
 hook Antigravity running "{\"conversationId\": \"$U3\"}"
+hook Antigravity running "{\"conversationId\": \"$U2\", \"rootConversationId\": \"$U4\"}"
+check "a late Antigravity child from another root is ignored" '[[ -z "$(subs)" ]]'
 hook Antigravity running "$child}"
 hook Antigravity stop "{\"conversationId\": \"$U3\", \"fullyIdle\": false}"
 t set -wq -t "$pane" @agent_state idle
@@ -452,6 +455,8 @@ rollout() { printf '{"type":"event_msg","payload":{"type":"%s"}}\n' "$2" > "$cod
 codex_hook() { CODEX_HOME="$codex_home" DOTFILES_CODEX_PANE="$pane" hook Codex "$@"; }
 rollout c1 task_started
 codex_hook running '{}'
+codex_hook substart "{\"session_id\": \"$U4\", \"agent_id\": \"old\"}"
+check "a late Codex child from another parent is ignored" '[[ -z "$(subs)" ]]'
 codex_hook substart '{"agent_id": "c1", "agent_type": "default"}'
 codex_hook stop '{}'
 t set -wq -t "$pane" @agent_state idle
@@ -472,6 +477,28 @@ codex_hook substart '{"agent_id": "c2"}'
 codex_hook running '{}'
 codex_hook stop '{}'
 check "Stop drops a Codex subagent whose transcript finished" '[[ -z "$(subs)" ]]'
+
+codex_hook substart '{"agent_id":"late"}'
+codex_hook stop '{}'
+check "a missing transcript cannot confirm a Codex subagent has stopped" '[[ "$(subs)" == late ]]'
+rollout late task_complete
+codex_hook stop '{}'
+check "a later Stop reconciles a delayed transcript" '[[ -z "$(subs)" ]]'
+
+# Simulate abrupt CLI exits without any final hook, then a late child hook.
+for agent in Claude Codex Antigravity; do
+  case "$agent" in
+    Claude) pane=$claude_pane ;;
+    Codex) pane=$(t display -p -t "$(window_of "$U2")" '#{pane_id}') ;;
+    Antigravity) pane=$(t display -p -t "$(window_of "$U3")" '#{pane_id}') ;;
+  esac
+  t set -w -t "$pane" @agent_subs unfinished
+  t send-keys -t "$pane" C-c
+  wait_for 5 '[[ -z "$(t display -p -t "$pane" "#{@agent_cli}")" ]]'
+  DOTFILES_CODEX_PANE="$pane" hook "$agent" substart '{"agent_id":"late"}'
+  check "$agent exit clears subagents and ignores late starts" \
+    '[[ "$(t display -p -t "$pane" "#{pane_id}|#{@agent_cli}|#{@agent_subs}")" == "$pane||" ]]'
+done
 
 check_footers() {
   python3 -B - "$REPO/scripts/agent-tab.py" <<'PY'
@@ -564,15 +591,28 @@ assert watch(["Working (esc to interrupt)"] * 5) == []
 assert watch([dialog], clients="$1") == []  # Attached: the spinner watches instead.
 
 quiet = {}
-def stopped(text):
-    return agent_tab["stopped"]("%1", "Claude", quiet, prepare(text))
+def stopped(text, activity="0"):
+    detect_stop = agent_tab["stopped"]
+    with patch.dict(detect_stop.__globals__, tmux=lambda *args: activity):
+        return detect_stop("%1", "Claude", quiet, prepare(text))
 
+import time
+assert not stopped("Ready")
+assert not stopped("Ready", str(int(time.time())))
+assert not stopped("Ready")
+assert not stopped("Esc to\ninterrupt")
 assert not stopped("Ready")
 assert not stopped("Esc to interrupt")
 assert not stopped("Ready")
 assert not stopped("Esc to cancel")
 assert not stopped("Ready")
 assert stopped("Ready")
+
+stop_state = agent_tab["stop_state"]
+assert stop_state({"terminationReason": "USER_CANCELED", "error": True}) == "idle"
+assert stop_state({"terminationReason": "MAX_TURNS"}) == "error"
+assert stop_state({"error": True}) == "error"
+assert stop_state({"last_assistant_message": "Anything else?"}) == "done"
 
 # Throwaway sessions with Antigravity 1.5.32 and Codex 0.178.0.
 screens = Path(sys.argv[1]).parent / "fixtures" / "screens"

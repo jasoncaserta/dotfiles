@@ -15,6 +15,8 @@ GENERIC = {"claude", "codex", "agy", "gemini", "antigravity", "zsh", "bash", ""}
 ALERTS = {"approval": "needs approval", "question": "has a question",
           "error": "turn failed", "done": "finished"}
 CLI = {"Claude": "claude", "Codex": "codex", "Antigravity": "agy"}
+# Seconds without output before a Claude tab without its busy hint counts as stopped.
+QUIET_SECONDS = 3
 SESSION_ID = re.compile(r"[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}", re.ASCII)
 FILLER = set("a an the it to in on for of and with my our this that is are can could "
              "would you please help me i want need like lets let us how do we why "
@@ -253,12 +255,17 @@ def last_line(f):
 def stopped(pane, agent, quiet, footer):
     # Claude shows "esc to interrupt" while it works and "esc to cancel" on its
     # prompts. Neither, twice in a row, means it stopped without a hook:
-    # Esc, a declined question or a denied permission.
-    if re.search(r"esc to (?:interrupt|cancel)", footer):
+    # Esc, a declined question or a denied permission. A narrow pane can wrap
+    # or crowd out the hint, so a pane that printed in the last few seconds
+    # (a working Claude redraws its spinner every second) hasn't stopped.
+    if re.search(r"esc\s+to\s+(?:interrupt|cancel)", footer):
         quiet.pop(pane, None)
         return False
     if agent != "Claude":
         return re.search(r"interrupted · what should .+ do instead|conversation interrupted", footer) is not None
+    if time.time() - int(tmux("display-message", "-p", "-t", pane, "#{window_activity}") or 0) < QUIET_SECONDS:
+        quiet.pop(pane, None)
+        return False
     quiet[pane] = quiet.get(pane, 0) + 1
     return quiet[pane] >= 2
 
@@ -361,7 +368,7 @@ def find_pane(agent, data):
 
 
 @contextlib.contextmanager
-def subagents(pane):
+def subagents(pane, agent):
     """The IDs of a tab's running subagents, saved when the block ends.
     Several subagents' hooks can run at once, so only one may edit it."""
     socket = tmux("display-message", "-p", "#{socket_path}")
@@ -370,18 +377,24 @@ def subagents(pane):
         running = set(tmux("display-message", "-p", "-t", pane, "#{@agent_subs}").split())
         yield running
         if running:
-            tmux("set", "-wq", "-t", pane, "@agent_subs", " ".join(sorted(running)))
-        else:
+            # The CLI can exit while we reconcile its last Stop. Check ownership
+            # in the same tmux queue as the write and undo a late update.
+            owner = tmux("set", "-wq", "-t", pane, "@agent_subs", " ".join(sorted(running)),
+                         ";", "display-message", "-p", "-t", pane, "#{@agent_cli}")
+            if owner != CLI[agent]:
+                running.clear()
+        if not running:
             tmux("set", "-wuq", "-t", pane, "@agent_subs")
 
 
 def codex_subagent_done(agent_id):
     # A subagent killed without SubagentStop would hold its tab forever. Its
-    # transcript says whether it finished; a missing one can't be running.
+    # transcript can confirm completion, but may not exist yet when Stop
+    # arrives. Keep tracking it until SubagentStop, a later Stop, or exit.
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     path = next(home.glob(f"sessions/*/*/*/rollout-*-{agent_id}.jsonl"), None)
     if not path:
-        return True
+        return False
     try:
         with path.open("rb") as f:
             last = json.loads(last_line(f))
@@ -393,7 +406,7 @@ def codex_subagent_done(agent_id):
 def check_subagents(pane, agent, data):
     """At the end of a turn, drop subagents the CLI says are no longer running.
     A subagent killed without its stop hook would otherwise spin forever."""
-    with subagents(pane) as running:
+    with subagents(pane, agent) as running:
         if agent == "Claude":
             # Claude 2.1.352 lists unfinished work in Stop. A background shell
             # isn't a subagent, and a dev server can run for hours.
@@ -408,6 +421,16 @@ def check_subagents(pane, agent, data):
         else:
             running.difference_update([a for a in running if codex_subagent_done(a)])
     return running
+
+
+def stop_state(data):
+    reason = data.get("terminationReason") or ""
+    if reason == "USER_CANCELED":
+        return "idle"
+    if data.get("error") or reason.startswith(("ERROR", "MAX_")):
+        return "error"
+    # A completed reply can end in '?' without blocking on user input.
+    return "done"
 
 
 def handle(pane, agent, event, data, probe=None):
@@ -440,19 +463,19 @@ def handle(pane, agent, event, data, probe=None):
             return
         pane = matches[0]
     owner = tmux("display-message", "-p", "-t", pane, "#{@agent_cli}")
-    if not probe and owner and owner != CLI[agent]:
-        return  # A CLI run by the tab's agent, such as `claude -p` from Codex.
+    if not probe and owner != CLI[agent]:
+        return  # An exited CLI or one run by the tab's agent.
     if session and not probe and not sub:
         known = tmux("display-message", "-p", "-t", pane, "#{@agent_session}")
-        tmux("set", "-pq", "-t", pane, "@agent_session", session,
-             ";", "set", "-pq", "-t", pane, "@agent_cli", CLI[agent])
         if known != session:
+            tmux("set", "-pq", "-t", pane, "@agent_session", session)
             # A new or switched conversation changes what restore should reopen.
             subprocess.Popen([sys.executable, str(HERE / "tabs.py"), "save"],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if event == "session":
         if session and not probe:
-            tmux("set", "-wuq", "-t", pane, "@agent_subs")  # Subagents don't outlive their CLI.
+            with subagents(pane, agent) as running:
+                running.clear()
             name_resumed(pane, agent, session, data)
         return
     info = tmux("display-message", "-p", "-t", pane,
@@ -488,7 +511,15 @@ def handle(pane, agent, event, data, probe=None):
         agent_id = data.get("agent_id")
         if not isinstance(agent_id, str) or not agent_id:
             return
-        with subagents(pane) as running:
+        # An old child can report after /clear or a switch of conversation.
+        # Antigravity sends the child's own conversationId, with its parent
+        # in rootConversationId. Never treat the child ID as the parent.
+        parent = data.get("rootConversationId") if agent == "Antigravity" else session
+        if parent and parent != agent_id:
+            current = tmux("display-message", "-p", "-t", pane, "#{@agent_session}")
+            if current and parent != current:
+                return
+        with subagents(pane, agent) as running:
             known = agent_id in running
             (running.add if event == "substart" else running.discard)(agent_id)
         if running:
@@ -504,14 +535,7 @@ def handle(pane, agent, event, data, probe=None):
     elif event == "stop":
         if check_subagents(pane, agent, data):
             tmux("run-shell", "-b", SPIN)
-        reason = data.get("terminationReason") or ""
-        if reason == "USER_CANCELED":
-            state = "idle"
-        elif data.get("error") or reason.startswith(("ERROR", "MAX_")):
-            state = "error"
-        else:
-            # A completed reply can end in '?' without blocking on user input.
-            state = "done"
+        state = stop_state(data)
 
     if event == "running" and name.lower() in GENERIC:
         prompt = data.get("prompt") or data.get("lastUserInput")
