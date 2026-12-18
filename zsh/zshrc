@@ -287,7 +287,13 @@ _tmux_run_agent() {
     fi
   fi
   {
-    command "$agent" "$@"
+    command "$agent" "$@" || {
+      local rc=$?
+      if [[ -n "${DOTFILES_RESTORE:-}" && -n "$session" ]]; then
+        print -u2 -r -- "$agent exited with status $rc. To retry the saved conversation, run: $agent $*"
+      fi
+      return "$rc"
+    }
   } always {
     if [[ -n "$win" ]]; then
       # tabs.py refresh restarts the CLI: it's no close to record or notify.

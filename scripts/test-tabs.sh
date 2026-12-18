@@ -92,6 +92,7 @@ for config in claude/settings.json codex/hooks.json; do
   check "$config keeps custom hooks on repeat upgrades" 'check_hook_upgrade "$config"'
 done
 
+check "private snapshots and recovery after failed writes or window creation" 'python3 -B "$REPO/scripts/test-sessions.py"'
 echo "=== save ==="
 start_server
 # Type once zsh has run its first prompt; instant prompt draws ❯ earlier.
@@ -110,6 +111,10 @@ check "state file saves all three conversations" '[[ "$(saved_sessions "$(state_
 FILE="$(state_file)"
 sleep 2  # Let the save for the select-window settle.
 cp "$FILE" "$TMP/saved.json"
+t setw -g @save_screen off
+tabs closed
+check "capture opt-out skips shell output" 'jq -e "all(.tabs[]; .screen == null)" "$XDG_STATE_HOME/dotfiles/tabs/seen-${FILE##*/tabs-}" >/dev/null'
+t setw -gu @save_screen
 
 echo "=== shutdown ==="
 t kill-server

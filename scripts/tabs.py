@@ -62,18 +62,19 @@ def server_file():
 def snapshot():
     fields = ["#{window_index}", "#{window_active}", "#{window_name}", "#{pane_active}",
               "#{pane_current_path}", "#{@agent_cli}", "#{@agent_session}", "#{pane_id}",
-              "#{pane_current_command}", "#{history_size}", "#{@prompt_row}", "#{start_time}", "#{window_id}"]
+              "#{pane_current_command}", "#{history_size}", "#{@prompt_row}", "#{start_time}", "#{window_id}", "#{@save_screen}"]
     rows = tmux("list-panes", "-s", "-t", "=" + SESSION, "-F", SEP.join(fields)).splitlines()
     windows = {}
     panes = {}
     for row in rows:
-        index, active, name, pane_active, cwd, cli, session, pane, command, history, prompt, start, wid = row.split(SEP)
+        index, active, name, pane_active, cwd, cli, session, pane, command, history, prompt, start, wid, save_screen = row.split(SEP)
         tab = windows.setdefault(index, {"name": name, "active": active == "1"})
         # One tab per window: an agent pane wins, otherwise the active pane.
         if "cli" in tab or (pane_active != "1" and not cli):
             continue
         tab["cwd"] = cwd
-        panes[index] = (pane, command, history, prompt)
+        if save_screen != "off":
+            panes[index] = (pane, command, history, prompt)
         # A shell tab has no conversation ID. Its window, on this server, names
         # it so closing it can be undone. Not its pane: closing a split changes
         # the active pane, and the tab isn't closed.
@@ -130,14 +131,23 @@ def flush(token):
     write_state()
 
 
+def write_json(path, data):
+    # Never truncate a working save, including when a write runs out of space.
+    tmp = tempfile.NamedTemporaryFile("w", dir=STATE_DIR, suffix=".tmp", delete=False)
+    try:
+        with tmp:
+            json.dump(data, tmp, indent=1)
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
 def write_state():
     path = server_file()
-    tabs = remember_closed(path)
-    # A temp file per writer: a flush and a reopen can save at the same moment.
-    with tempfile.NamedTemporaryFile("w", dir=STATE_DIR, suffix=".tmp", delete=False) as tmp:
-        json.dump({"saved": int(time.time()), "tabs": tabs}, tmp, indent=1)
-    os.replace(tmp.name, path)
-    prune(path)
+    with state_lock("closed"):
+        tabs = remember_closed(path)
+        write_json(path, {"schema_version": 1, "saved": int(time.time()), "tabs": tabs})
+        prune(path)
 
 
 def prune(current):
@@ -150,7 +160,7 @@ def prune(current):
         try:
             useful = any(t.get("cli") for t in load(old))
         except (OSError, ValueError):
-            useful = False
+            continue  # An unreadable or newer snapshot may still be recoverable.
         if useful and kept < KEEP:
             kept += 1
         else:
@@ -163,38 +173,35 @@ def remember_closed(path):
     # Only add ones not yet recorded: `closed` records tabs the moment they
     # close, and that order must survive the later, batched save. The snapshot
     # is taken under the lock, so closes a moment apart stay in order.
-    with state_lock("closed"):
-        tabs = snapshot()
-        # Compare with the tabs seen at the last close or save, not the save
-        # file: that is written 1.5 s later, so quick closes would all compare
-        # with a list that still has the tabs closed a moment before.
-        seen = seen_file(path)
-        try:
-            previous = load(seen if seen.exists() else path)
-        except (OSError, ValueError):
-            previous = None
-        with tempfile.NamedTemporaryFile("w", dir=STATE_DIR, suffix=".tmp", delete=False) as tmp:
-            json.dump({"tabs": tabs}, tmp)
-        os.replace(tmp.name, seen)
-        for other in STATE_DIR.glob("seen-*.json"):
-            if other != seen:
-                other.unlink(missing_ok=True)  # An earlier server's.
-        if previous is None:
-            return tabs
-        # A shell's key outlives it while its window does: an agent started in it.
-        live = tmux("list-windows", "-t", "=" + SESSION, "-F", "#{start_time}:#{window_id}").split()
-        still_open = {key(t) for t in tabs} | set(live)
-        # Note where each one sat, so reopening puts it back there: after the
-        # tab to its left, or at the same position if that tab is gone too.
-        gone = [dict(t, position=i, after=key(previous[i - 1]) if i else None)
-                for i, t in enumerate(previous) if key(t) and key(t) not in still_open]
-        before = load_closed()
-        closed = [t for t in before if key(t) not in still_open]
-        known = {key(t) for t in closed}
-        closed = trim(closed + [dict(t, active=False) for t in gone if key(t) not in known])
-        if closed != before:
-            CLOSED.write_text(json.dumps(closed, indent=1))
+    tabs = snapshot()
+    # Compare with the tabs seen at the last close or save, not the save
+    # file: that is written 1.5 s later, so quick closes would all compare
+    # with a list that still has the tabs closed a moment before.
+    seen = seen_file(path)
+    try:
+        previous = load(seen if seen.exists() else path)
+    except (OSError, ValueError):
+        previous = None
+    write_json(seen, {"tabs": tabs})
+    for other in STATE_DIR.glob("seen-*.json"):
+        if other != seen:
+            other.unlink(missing_ok=True)  # An earlier server's.
+    if previous is None:
         return tabs
+    # A shell's key outlives it while its window does: an agent started in it.
+    live = tmux("list-windows", "-t", "=" + SESSION, "-F", "#{start_time}:#{window_id}").split()
+    still_open = {key(t) for t in tabs} | set(live)
+    # Note where each one sat, so reopening puts it back there: after the
+    # tab to its left, or at the same position if that tab is gone too.
+    gone = [dict(t, position=i, after=key(previous[i - 1]) if i else None)
+            for i, t in enumerate(previous) if key(t) and key(t) not in still_open]
+    before = load_closed()
+    closed = [t for t in before if key(t) not in still_open]
+    known = {key(t) for t in closed}
+    closed = trim(closed + [dict(t, active=False) for t in gone if key(t) not in known])
+    if closed != before:
+        write_json(CLOSED, closed)
+    return tabs
 
 
 def seen_file(path):
@@ -219,7 +226,11 @@ def trim(closed):
 
 
 def state_lock(name):
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Older installs created closed.json with the shell's umask.
+    STATE_DIR.chmod(0o700)
+    if CLOSED.exists() and not CLOSED.is_symlink():
+        CLOSED.chmod(0o600)
     lock = open(STATE_DIR / f"{name}.lock", "w")
     fcntl.flock(lock, fcntl.LOCK_EX)
     return lock
@@ -228,13 +239,14 @@ def state_lock(name):
 def closed_now():
     # Called as each tab closes or its CLI exits, so quick closes are stacked
     # in close order.
-    remember_closed(server_file())
+    with state_lock("closed"):
+        remember_closed(server_file())
     save()
 
 
 def load_closed():
     try:
-        return json.loads(CLOSED.read_text())
+        return checked_tabs(json.loads(CLOSED.read_text()))
     except (OSError, ValueError):
         return []
 
@@ -253,8 +265,10 @@ def reopen():
         else:
             tmux("display-message", "No closed conversations to reopen")
             return
-        CLOSED.write_text(json.dumps(closed, indent=1))
-    tmux("select-window", "-t", open_tab(tab, place(tab)))
+        # Keep the entry if tmux cannot create the window.
+        wid = open_tab(tab, place(tab))
+        write_json(CLOSED, closed)
+    tmux("select-window", "-t", wid)
 
 
 def place(tab):
@@ -285,8 +299,25 @@ def states():
     return sorted(STATE_DIR.glob("tabs-*.json"), key=mtime, reverse=True)
 
 
+def checked_tabs(tabs):
+    if not isinstance(tabs, list):
+        raise ValueError("Invalid tab list")
+    for tab in tabs:
+        fields = ("name", "cwd", "screen", "cli", "session", "shell", "after")
+        if not isinstance(tab, dict) or any(tab.get(k) is not None and not isinstance(tab[k], str) for k in fields):
+            raise ValueError("Invalid tab")
+        if tab.get("session") and (tab.get("cli") not in RESUME or not SESSION_ID.fullmatch(tab["session"])):
+            raise ValueError("Invalid resume command")
+        if "position" in tab and not isinstance(tab["position"], int):
+            raise ValueError("Invalid tab position")
+    return tabs
+
+
 def load(path):
-    return json.loads(Path(path).read_text()).get("tabs", [])
+    data = json.loads(Path(path).read_text())
+    if not isinstance(data, dict) or data.get("schema_version", 1) != 1:
+        raise ValueError("Unsupported tab snapshot")
+    return checked_tabs(data.get("tabs"))
 
 
 def age(seconds):
@@ -350,10 +381,12 @@ def resume_command(tab):
 def open_tab(tab, where=()):
     cwd = tab.get("cwd") if os.path.isdir(tab.get("cwd") or "") else str(Path.home())
     env = []
-    if tab.get("screen") and tab.get("cli") not in RESUME:
+    if (tab.get("screen") and tab.get("cli") not in RESUME
+            and tmux("show-window-options", "-gqv", "@save_screen") != "off"):
         # The new shell prints this before its first prompt, then deletes it.
         screens = STATE_DIR / "screens"
-        screens.mkdir(parents=True, exist_ok=True)
+        screens.mkdir(mode=0o700, parents=True, exist_ok=True)
+        screens.chmod(0o700)
         with tempfile.NamedTemporaryFile("w", dir=screens, suffix=".ansi", delete=False) as f:
             f.write(tab["screen"] + "\033[0m\n")
         env = ["-e", "DOTFILES_SCREEN=" + f.name]
@@ -427,7 +460,7 @@ def restore(path=None, fresh=False):
             name = tmux("display-message", "-p", "#{start_time}") + ":" + bootstrap
             try:
                 tabs_seen = [t for t in load(seen) if key(t) != name]
-                seen.write_text(json.dumps({"tabs": tabs_seen}))
+                write_json(seen, {"tabs": tabs_seen})
             except (OSError, ValueError):
                 pass
             tmux("kill-window", "-t", bootstrap)
