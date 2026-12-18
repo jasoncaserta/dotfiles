@@ -185,7 +185,8 @@ local function dismissWatched()
 end
 
 -- Key watcher: on first keystroke in Ghostty, dismiss any visible pending notification.
-local keyTap = hs.eventtap.new({hs.eventtap.event.types.keyDown}, function(_event)
+-- These watchers are globals, as muteTap is: Lua collects unreferenced locals and they stop.
+keyTap = hs.eventtap.new({hs.eventtap.event.types.keyDown}, function(_event)
     if not hasPendingNotifications() then return false end
     -- Defer so the hs.execute calls in dismissVisiblePending run outside the
     -- synchronous eventtap callback context, where they are reliable.
@@ -198,7 +199,7 @@ end)
 
 -- Mouse click watcher: catches status-bar tab clicks that switch the tmux window.
 -- Re-queries the active window and dismisses its notification if pending.
-local clickTap = hs.eventtap.new({hs.eventtap.event.types.leftMouseUp}, function(_event)
+clickTap = hs.eventtap.new({hs.eventtap.event.types.leftMouseUp}, function(_event)
     if not hasPendingNotifications() then return false end
     updateActiveWinKey()
     dismissActiveIfPending()
@@ -207,7 +208,7 @@ local clickTap = hs.eventtap.new({hs.eventtap.event.types.leftMouseUp}, function
 end)
 
 -- App watcher: dismiss active window's notification when Ghostty gains focus.
-local ghosttyWatcher = hs.application.watcher.new(function(name, event, _app)
+ghosttyWatcher = hs.application.watcher.new(function(name, event, _app)
     if name ~= "Ghostty" then return end
     if event == hs.application.watcher.activated then
         dismissVisiblePending()
