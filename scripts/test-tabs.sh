@@ -124,6 +124,9 @@ check "empty startup shell is replaced, shell tab restored" '[[ "$(t list-window
 shell_win=$(t list-panes -s -t main -F '#{window_id} #{@agent_session}' | awk 'NF == 1 { print $1 }')
 wait_for 5 't capture-pane -p -t "$shell_win" | grep -q "^screen-marker-42"'
 check "a shell tab's output comes back" 't capture-pane -p -t "$shell_win" | grep -q "^screen-marker-42"'
+# The new prompt comes after the rest of zshrc loads, so wait for it to be the
+# last line before counting prompts. A busy machine draws it late.
+wait_for 10 '[[ "$(t capture-pane -p -t "$shell_win" | grep -v "^[[:space:]]*$" | tail -1)" == *❯* ]]'
 check "with the old trailing prompt dropped" \
   '[[ "$(t capture-pane -p -t "$shell_win" | grep -c "^screen-marker-42")" == 1 &&
      "$(t capture-pane -p -t "$shell_win" | sed -n "/^screen-marker-42/,\$p" | grep -c "❯")" == 1 ]]'
