@@ -165,7 +165,9 @@ check "Agent configs" agent_configs
 check "Hammerspoon Lua" lua_syntax
 check "Ghostty config" /Applications/Ghostty.app/Contents/MacOS/ghostty +validate-config --config-file="$PWD/ghostty/config"
 check "Tab font and glyphs" tab_font
-check "Current installation" python3 -B scripts/test-install.py installed
+# install.sh --upgrade skips this before upgrading: a pull leaves the copies
+# stale until it reapplies them.
+[[ -n "${DOTFILES_SKIP_INSTALLED:-}" ]] || check "Current installation" python3 -B scripts/test-install.py installed
 check "Leader install and upgrade" python3 -B scripts/test-install.py leader "$tmp/leader"
 check "Follower install and upgrade" python3 -B scripts/test-install.py follower "$tmp/follower"
 check "tmux configuration" tmux_config

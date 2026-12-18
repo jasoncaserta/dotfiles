@@ -114,7 +114,7 @@ def test_install(home, leader):
     # The real suite is already running. Record nested checks instead of recursing.
     actions = home / "actions"
     (repo / "scripts/test-all.sh").write_text(
-        'echo check >> "$HOME/actions"\n'
+        'echo "check${DOTFILES_SKIP_INSTALLED:+ without installed copies}" >> "$HOME/actions"\n'
         'test "${FAIL_CHECK:-}" != "$(grep -c ^check "$HOME/actions")"\n')
     role = ["--leader"] if leader else []
     for flags in (role, role + ["--upgrade"]):
@@ -131,7 +131,7 @@ def test_install(home, leader):
             formulae = [line.split()[-1] for line in calls if "--cask" not in line]
             casks = [line.split()[-1] for line in calls if "--cask" in line]
             assert formulae and casks
-            expected = ["check", "brew update", *calls, "brew upgrade --formula " + " ".join(formulae),
+            expected = ["check without installed copies", "brew update", *calls, "brew upgrade --formula " + " ".join(formulae),
                         "brew upgrade --cask --greedy " + " ".join(casks), "check",
                         "brew cleanup " + " ".join(formulae + casks)]
         else:
@@ -152,9 +152,10 @@ def test_install(home, leader):
                                 env=dict(env, FAIL_CHECK=fail), stdout=subprocess.DEVNULL)
         assert result.returncode != 0, f"ignored failure of check {fail}"
         if fail == "1":
-            assert actions.read_text() == "check\n", "Homebrew ran after failed preflight"
+            assert actions.read_text() == "check without installed copies\n", "Homebrew ran after failed preflight"
         else:
-            assert actions.read_text().splitlines().count("check") == 2
+            checks = [line for line in actions.read_text().splitlines() if line.startswith("check")]
+            assert checks == ["check without installed copies", "check"], checks
 
 
 if __name__ == "__main__":

@@ -153,7 +153,7 @@ To get updates as a follower: `git pull && ./install.sh`. Behavior changes are p
 
 ## Checking updates
 
-On an existing installation, use `--upgrade` to run the full suite, refresh Homebrew, upgrade the packages listed in `install.sh` and their required dependencies, then reapply the dotfiles and rerun the suite.
+On an existing installation, use `--upgrade` to run the suite, refresh Homebrew, upgrade the packages listed in `install.sh` and their required dependencies, then reapply the dotfiles and rerun the suite. The first run skips comparing installed copies such as the tab font with the repo, since a `git pull` leaves them stale until the dotfiles are reapplied. Homebrew still repairs other packages that depend on an upgraded library, and once the final check passes, the old versions of the upgraded packages are removed.
 
 ```bash
 ./install.sh --leader --upgrade  # leader Mac

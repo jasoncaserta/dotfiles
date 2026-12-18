@@ -187,9 +187,12 @@ fi
 
 if [[ "$upgrade" == true ]]; then
   echo "Checking the current installation before upgrading..."
-  bash "$DOTFILES/scripts/test-all.sh"
-  # Limit Homebrew to the packages below and their required dependencies.
-  export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+  # Installed copies (tab font, LaunchAgent, merged hooks) lag a git pull until
+  # this run reapplies them, so compare them only in the check afterwards.
+  DOTFILES_SKIP_INSTALLED=1 bash "$DOTFILES/scripts/test-all.sh"
+  # Upgrade only the packages below and what they need. Homebrew still checks
+  # other packages that depend on an upgraded library, so none is left broken.
+  export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
   brew update
 fi
 
