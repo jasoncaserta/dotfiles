@@ -467,6 +467,70 @@ PY
 }
 check "agent screen prompts, errors and idle detection" check_footers
 
+echo "=== drag and drop ==="
+# A client in a pseudo-terminal: the drag script measures the tab bar against it.
+check_drag() {
+  python3 -B - "$REPO" "$SOCK-drag" <<'PY'
+import os, pty, subprocess, sys, time
+repo, base = sys.argv[1:]
+sock = base + "-1"
+def T(*a):
+    return subprocess.run(["tmux", "-L", sock, *a], capture_output=True, text=True).stdout.strip()
+def drag(*a):
+    env = dict(os.environ, TMUX=T("display", "-p", "#{socket_path}") + ",0,0")
+    subprocess.run(["bash", repo + "/scripts/tmux-drag-tab.sh", *a], env=env, check=True)
+def attach(width, names):
+    T("-f", repo + "/tmux/tmux.conf", "new-session", "-d", "-s", "main", "-x", str(width), "-y", "10", "-n", names[0], "sh")
+    T("set-environment", "-g", "DOTFILES_DIR", repo)
+    for name in names[1:]:
+        T("new-window", "-d", "-n", name, "sh")
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvp("tmux", ["tmux", "-L", sock, "attach", "-t", "main"])
+    os.set_blocking(fd, False)
+    import fcntl, struct, termios
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 10, width, 0, 0))
+    for _ in range(50):
+        if T("list-clients"): break
+        time.sleep(0.1)
+    T("select-window", "-t", ":" + str(len(names)))
+    T("set", "-g", "@tab_dragging", "1")
+    return T("list-clients", "-F", "#{client_name}")
+def column(name):  # A column inside that tab.
+    x = 0
+    for row in T("list-windows", "-F", "#{window_name} #{w:#{?window_active,#{E:window-status-current-format},#{E:window-status-format}}}").splitlines():
+        n, width = row.split()
+        if n == name: return str(x + 2)
+        x += int(width)
+def order(): return T("list-windows", "-F", "#{window_name}").split()
+def settle(): time.sleep(0.5)
+failures = []
+def check(name, ok):
+    if not ok: failures.append(name)
+client = attach(100, ["a", "b", "c", "d"])
+drag("mark", "main", client, column("b"))
+check("over a tab to its left, the gap before it is marked", T("show", "-gv", "@tab_drop") == "1")
+drag("mark", "main", client, column("d"))
+check("over itself, nothing is marked", T("show", "-gv", "@tab_drop") == "")
+drag("drop", "main", client, column("b"), "")
+settle()
+check("a drop moves it into the gap", order() == ["a", "d", "b", "c"])
+drag("mark", "main", client, column("a"))
+check("a mark after the drop changes nothing", T("show", "-gv", "@tab_drop") == "")
+T("kill-server")
+sock = base + "-2"  # A fresh server: the last one may still be shutting down.
+client = attach(60, ["tab%d-with-a-really-long-name" % i for i in range(1, 7)])
+drag("mark", "main", client, "5")
+check("tabs that don't fit show no mark", T("show", "-gv", "@tab_drop") == "")
+drag("drop", "main", client, "5", "3")
+settle()
+check("and a drop goes where tmux says", [n[3] for n in order()] == ["1", "2", "6", "3", "4", "5"])
+T("kill-server")
+assert not failures, failures
+PY
+}
+check "drag marks, drops, and tabs that don't fit" check_drag
+
 echo "=== shell commands ==="
 sh_win=$(t new-window -d -P -F '#{window_id}' -t main: -c "$TMP/shell")
 wait_for 10 '[[ -n "$(t display -p -t "$sh_win" "#{@prompt_row}")" ]]'
