@@ -346,6 +346,9 @@ echo
 if [[ "$upgrade" == true ]]; then
   echo "Checking the upgraded installation..."
   bash "$DOTFILES/scripts/test-all.sh"
+  # Automatic cleanup is off during the upgrade so it can't touch unrelated
+  # packages. Once the check passes, remove the old versions of these.
+  brew cleanup "${formulae[@]}" "${casks[@]}"
 fi
 
 # ── remaining manual steps ────────────────────────────────────────────────────

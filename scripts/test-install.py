@@ -132,7 +132,8 @@ def test_install(home, leader):
             casks = [line.split()[-1] for line in calls if "--cask" in line]
             assert formulae and casks
             expected = ["check", "brew update", *calls, "brew upgrade --formula " + " ".join(formulae),
-                        "brew upgrade --cask --greedy " + " ".join(casks), "check"]
+                        "brew upgrade --cask --greedy " + " ".join(casks), "check",
+                        "brew cleanup " + " ".join(formulae + casks)]
         else:
             assert calls == expected, calls
         check_install(home, repo, leader)
